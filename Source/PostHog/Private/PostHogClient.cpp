@@ -196,17 +196,6 @@ FPostHogFeatureFlagsUpdate ParseFlagsUpdate(const FString& Json)
     const auto Object = PostHogJson::Decode(Json, MaxFlagJsonBytes);
     if (!Object.IsValid()) { return Out; }
     Object->TryGetBoolField(TEXT("errors_loading"), Out.bErrorsLoading);
-    Object->TryGetBoolField(TEXT("partial"), Out.bPartial);
-    Object->TryGetBoolField(TEXT("invalid_payloads"), Out.bInvalidPayloads);
-    const TSharedPtr<FJsonObject>* Context = nullptr;
-    if (Object->TryGetObjectField(TEXT("context"), Context) && Context)
-    {
-        Out.Context = FPostHogProperties::FromNative(Context->ToSharedRef(), MaxFlagJsonBytes);
-    }
-    if (const auto Error = Object->TryGetField(TEXT("error")))
-    {
-        FPostHogValue::TryParse(PostHogJson::EncodeValue(Error), Out.Error, MaxFlagJsonBytes);
-    }
     Out.Snapshot = ParseFlagMap(Object->TryGetField(TEXT("flags")));
     return Out;
 }
@@ -611,13 +600,7 @@ FString FPostHogClient::GetSessionId()
     return TakeOwnedString(Raw);
 }
 
-FString FPostHogClient::PeekSessionId() const
-{
-    if (!IsInitialized()) { return FString(); }
-    char* Raw = nullptr;
-    posthog_stateful_peek_session_id(Impl->Native, &Raw);
-    return TakeOwnedString(Raw);
-}
+bool FPostHogClient::IsSessionActive() const { return IsInitialized() && posthog_stateful_is_session_active(Impl->Native); }
 
 void FPostHogClient::StartSession() { if (IsInitialized()) { posthog_stateful_start_session(Impl->Native); } }
 void FPostHogClient::EndSession() { if (IsInitialized()) { posthog_stateful_end_session(Impl->Native); } }

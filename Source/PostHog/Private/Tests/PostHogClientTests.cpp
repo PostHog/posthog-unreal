@@ -47,12 +47,18 @@ bool FPostHogClientBasicTest::RunTest(const FString&)
     const FString AnonId = Client->GetAnonymousId();
     TestFalse(TEXT("anonymous id generated"), AnonId.IsEmpty());
     TestEqual(TEXT("initial distinct id matches anonymous id"), Client->GetDistinctId(), AnonId);
+    TestFalse(TEXT("session inactive before capture"), Client->IsSessionActive());
 
     FPostHogProperties Props;
     Props.SetString(TEXT("weapon"), TEXT("bow"));
     Props.SetNumber(TEXT("damage"), 42.5);
     Props.SetBoolean(TEXT("crit"), true);
     TestEqual(TEXT("capture accepted"), Client->Capture(TEXT("attack"), Props), EPostHogCaptureResult::Accepted);
+    TestTrue(TEXT("session active after capture"), Client->IsSessionActive());
+    Client->EndSession();
+    TestFalse(TEXT("session inactive after EndSession"), Client->IsSessionActive());
+    Client->StartSession();
+    TestTrue(TEXT("session active after StartSession"), Client->IsSessionActive());
     TestEqual(TEXT("dropped by before_send"), Client->Capture(TEXT("dropped_event")), EPostHogCaptureResult::Dropped);
     TestEqual(TEXT("invalid empty event"), Client->Capture(TEXT("")), EPostHogCaptureResult::Invalid);
     TestTrue(TEXT("before_send ran"), HookCalls->load() >= 2);
@@ -71,9 +77,13 @@ bool FPostHogClientBasicTest::RunTest(const FString&)
     Client->Reset();
     TestNotEqual(TEXT("reset rotates anonymous id"), Client->GetAnonymousId(), AnonId);
     TestEqual(TEXT("reset restores anonymous distinct id"), Client->GetDistinctId(), Client->GetAnonymousId());
+    TestFalse(TEXT("session inactive after reset"), Client->IsSessionActive());
+    Client->StartSession();
+    TestTrue(TEXT("session active before shutdown"), Client->IsSessionActive());
 
     const auto Drain = Client->ShutdownAsync().Get();
     TestFalse(TEXT("closed after shutdown"), Client->IsInitialized());
+    TestFalse(TEXT("session inactive after shutdown"), Client->IsSessionActive());
     TestEqual(TEXT("capture after shutdown"), Client->Capture(TEXT("after_close")), EPostHogCaptureResult::Closed);
     TestTrue(TEXT("persistence completed"), Drain.State == EPostHogPersistenceOutcome::Persisted || Drain.State == EPostHogPersistenceOutcome::TimedOut);
 
@@ -95,6 +105,7 @@ bool FPostHogClientDisabledTest::RunTest(const FString&)
     if (!Client) { return false; }
 
     TestTrue(TEXT("blank token disables client"), Client->IsDisabled());
+    TestFalse(TEXT("disabled client has no active session"), Client->IsSessionActive());
     TestEqual(TEXT("capture returns disabled"), Client->Capture(TEXT("noop")), EPostHogCaptureResult::Disabled);
     const auto Drain = Client->ShutdownAsync().Get();
     TestEqual(TEXT("disabled shutdown state"), Drain.State, EPostHogPersistenceOutcome::Disabled);

@@ -87,7 +87,7 @@ bool FPostHogAnalyticsProvider::StartSession(const TArray<FAnalyticsEventAttribu
         StartedSessionId = Session;
     }
     const auto Result = Current->CaptureWithFallback(TEXT("SessionStart"), ConvertAttributes(Attributes), GetDefaults());
-    const bool bAccepted = Result == EPostHogCaptureResult::Accepted && Current->IsInitialized() && Current->PeekSessionId() == Session;
+    const bool bAccepted = Result == EPostHogCaptureResult::Accepted && Current->IsInitialized() && Current->IsSessionActive() && Current->GetSessionId() == Session;
     if (!bAccepted)
     {
         FScopeLock Lock(&SessionMutex);
@@ -103,15 +103,17 @@ void FPostHogAnalyticsProvider::EndSession()
         FScopeLock Lock(&SessionMutex);
         StartedSessionId.Empty();
     }
-    const FString EndingId = Current->PeekSessionId();
-    const FString CurrentId = EndingId.IsEmpty() ? FString() : Current->GetSessionId();
+    const FString EndingId = Current->IsSessionActive() ? Current->GetSessionId() : FString();
     if (!EndingId.IsEmpty())
     {
         FPostHogProperties Properties;
         Properties.SetString(TEXT("$session_id"), EndingId);
         Current->CaptureWithFallback(TEXT("SessionEnd"), Properties, GetDefaults());
     }
-    if (Current->IsInitialized() && Current->PeekSessionId() == CurrentId) { Current->EndSession(); }
+    if (Current->IsInitialized() && !EndingId.IsEmpty() && Current->IsSessionActive() && Current->GetSessionId() == EndingId)
+    {
+        Current->EndSession();
+    }
     if (Current->IsInitialized()) { Current->FlushAsync(); }
 }
 

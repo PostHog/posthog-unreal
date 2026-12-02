@@ -385,7 +385,17 @@ fn feature_flags_load_notify_and_read() {
             let (guard, _) = waiter.cv.wait_timeout(updates, rem).unwrap();
             updates = guard;
         }
+        let matched = updates
+            .iter()
+            .find(|u| u["flags"]["beta-ui"]["enabled"] == true)
+            .cloned()
+            .unwrap();
         drop(updates);
+        assert_eq!(matched["errors_loading"], false);
+        assert_eq!(matched["error"], Value::Null);
+        assert_eq!(matched["invalid_payloads"], false);
+        assert!(matched.get("context").is_none());
+        assert!(matched.get("partial").is_none());
 
         let mut flag_ptr = ptr::null_mut();
         assert_eq!(
@@ -398,6 +408,18 @@ fn feature_flags_load_notify_and_read() {
             PostHogStatus::POSTHOG_STATUS_OK
         );
         let flag: Value = serde_json::from_str(&take_string(flag_ptr)).unwrap();
+        let mut keys: Vec<&str> = flag
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            ["enabled", "has_payload", "key", "payload", "variant"]
+        );
+        assert_eq!(flag["key"], "beta-ui");
         assert_eq!(flag["enabled"], true);
         assert_eq!(flag["variant"], "v2");
         assert_eq!(flag["has_payload"], true);
@@ -1183,4 +1205,107 @@ fn shutdown_detaches_callbacks_and_is_safe_from_callback_thread() {
         posthog_stateful_client_free(client);
     }
     drop(state);
+}
+
+#[test]
+fn is_session_active_tracks_session_lifecycle_and_null_client() {
+    let server = MockServer::start();
+    unsafe {
+        assert!(!posthog_stateful_is_session_active(ptr::null()));
+
+        let cfg = make_config(&server, None);
+        let client = posthog_stateful_client_new(cfg);
+        posthog_stateful_config_free(cfg);
+        assert!(!client.is_null());
+
+        assert!(!posthog_stateful_is_session_active(client));
+        assert_eq!(
+            posthog_stateful_start_session(client),
+            PostHogStatus::POSTHOG_STATUS_OK
+        );
+        assert!(posthog_stateful_is_session_active(client));
+        assert_eq!(
+            posthog_stateful_end_session(client),
+            PostHogStatus::POSTHOG_STATUS_OK
+        );
+        assert!(!posthog_stateful_is_session_active(client));
+
+        assert_eq!(
+            posthog_stateful_start_session(client),
+            PostHogStatus::POSTHOG_STATUS_OK
+        );
+        assert!(posthog_stateful_is_session_active(client));
+        assert_eq!(
+            posthog_stateful_shutdown(client, ptr::null_mut()),
+            PostHogStatus::POSTHOG_STATUS_OK
+        );
+        assert!(!posthog_stateful_is_session_active(client));
+        posthog_stateful_client_free(client);
+    }
+}
+
+#[test]
+fn feature_flags_update_reports_errors_loading_on_http_failure() {
+    let server = MockServer::start();
+    let _config = server.mock(|when, then| {
+        when.method(GET).path("/array/phc_test/config");
+        then.status(200)
+            .json_body(json!({"hasFeatureFlags": true, "sessionRecording": false}));
+    });
+    let _flags = server.mock(|when, then| {
+        when.method(POST).path(FLAGS_PATH);
+        then.status(500);
+    });
+
+    struct FlagWaiter {
+        updates: Mutex<Vec<Value>>,
+        cv: Condvar,
+    }
+    let waiter = Box::new(FlagWaiter {
+        updates: Mutex::new(Vec::new()),
+        cv: Condvar::new(),
+    });
+
+    unsafe extern "C" fn on_flags(user_data: *mut c_void, update_json: *const c_char) {
+        let waiter = &*(user_data as *const FlagWaiter);
+        let parsed: Value =
+            serde_json::from_str(CStr::from_ptr(update_json).to_str().unwrap()).unwrap();
+        waiter.updates.lock().unwrap().push(parsed);
+        waiter.cv.notify_all();
+    }
+
+    unsafe {
+        let cfg = make_config(&server, None);
+        posthog_stateful_config_set_preload_feature_flags(cfg, true);
+        posthog_stateful_config_set_on_feature_flags(
+            cfg,
+            Some(on_flags),
+            (&*waiter as *const FlagWaiter) as *mut c_void,
+        );
+        let client = posthog_stateful_client_new(cfg);
+        posthog_stateful_config_free(cfg);
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut updates = waiter.updates.lock().unwrap();
+        while !updates.iter().any(|u| u["errors_loading"] == true) {
+            let rem = deadline.saturating_duration_since(Instant::now());
+            assert!(!rem.is_zero(), "timed out waiting for error flag update");
+            let (guard, _) = waiter.cv.wait_timeout(updates, rem).unwrap();
+            updates = guard;
+        }
+        let failed = updates
+            .iter()
+            .find(|u| u["errors_loading"] == true)
+            .cloned()
+            .unwrap();
+        drop(updates);
+
+        assert_eq!(failed["errors_loading"], true);
+        assert_eq!(failed["error"], json!({"kind": "http", "status": 500}));
+        assert_eq!(failed["invalid_payloads"], false);
+        assert!(failed.get("context").is_none());
+        assert!(failed.get("partial").is_none());
+
+        posthog_stateful_client_free(client);
+    }
 }

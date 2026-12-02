@@ -91,7 +91,7 @@ public:
     void ResetGroupPropertiesForFlags(const FString& Type = FString(), bool bReload = true);
 
     FString GetSessionId();
-    FString PeekSessionId() const;
+    bool IsSessionActive() const;
     void StartSession();
     void EndSession();
     void ResetSession();
