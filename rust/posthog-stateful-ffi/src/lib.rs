@@ -16,9 +16,9 @@ use std::time::Duration;
 
 use chrono::{DateTime, FixedOffset, NaiveDateTime, Utc};
 use posthog::stateful::{
-    self, CaptureOutcome, DeliveryOutcome, DrainReport, FeatureFlagContext, FeatureFlagLoadError,
-    FeatureFlagResult, FeatureFlagsUpdate, FrameLayout, FrameUnavailable, PersistenceOutcome,
-    PixelFormat, ReplayFrame, SubmitOutcome,
+    self, CaptureOutcome, DeliveryOutcome, DrainReport, FeatureFlagLoadError, FeatureFlagResult,
+    FeatureFlagsUpdate, FrameLayout, FrameUnavailable, PersistenceOutcome, PixelFormat,
+    ReplayFrame, SubmitOutcome,
 };
 use posthog::{Event, PostHogError};
 use serde::ser::SerializeMap;
@@ -510,40 +510,12 @@ impl HookEvent {
 }
 
 #[derive(Serialize)]
-struct FlagContextJson<'a> {
-    distinct_id: &'a str,
-    anonymous_id: &'a str,
-    groups: &'a HashMap<String, String>,
-    person_properties: &'a HashMap<String, Value>,
-    group_properties: &'a HashMap<String, HashMap<String, Value>>,
-    disable_geoip: bool,
-}
-
-fn flag_context_json(ctx: &FeatureFlagContext) -> FlagContextJson<'_> {
-    FlagContextJson {
-        distinct_id: ctx.distinct_id(),
-        anonymous_id: ctx.anonymous_id(),
-        groups: ctx.groups(),
-        person_properties: ctx.person_properties(),
-        group_properties: ctx.group_properties(),
-        disable_geoip: ctx.disable_geoip(),
-    }
-}
-
-#[derive(Serialize)]
 struct FlagResultJson<'a> {
     key: &'a str,
     enabled: bool,
     variant: &'a Option<String>,
     has_payload: bool,
     payload: &'a Option<Value>,
-    context: FlagContextJson<'a>,
-    request_id: &'a Option<String>,
-    evaluated_at: Option<i64>,
-    partial: bool,
-    id: Option<u64>,
-    version: Option<u32>,
-    reason: &'a Option<String>,
 }
 
 fn flag_result_json(result: &FeatureFlagResult) -> FlagResultJson<'_> {
@@ -553,13 +525,6 @@ fn flag_result_json(result: &FeatureFlagResult) -> FlagResultJson<'_> {
         variant: &result.variant,
         has_payload: result.payload.is_some(),
         payload: &result.payload,
-        context: flag_context_json(&result.context),
-        request_id: &result.request_id,
-        evaluated_at: result.evaluated_at,
-        partial: result.partial,
-        id: result.id,
-        version: result.version,
-        reason: &result.reason,
     }
 }
 
@@ -578,10 +543,8 @@ impl Serialize for FlagMapJson<'_> {
 #[derive(Serialize)]
 struct FlagsUpdateJson<'a> {
     flags: Option<FlagMapJson<'a>>,
-    context: FlagContextJson<'a>,
     errors_loading: bool,
     error: Option<Value>,
-    partial: bool,
     invalid_payloads: bool,
 }
 
@@ -1213,10 +1176,8 @@ pub unsafe extern "C" fn posthog_stateful_client_new(
                 let _callback_guard = CallbackGuard::enter(client_token);
                 let payload = FlagsUpdateJson {
                     flags: update.flags.as_ref().map(FlagMapJson),
-                    context: flag_context_json(&update.context),
                     errors_loading: update.errors_loading,
                     error: update.error.map(flag_error_json),
-                    partial: update.partial,
                     invalid_payloads: update.invalid_payloads,
                 };
                 if let Ok(encoded) = serde_json::to_string(&payload) {
@@ -1363,16 +1324,18 @@ pub unsafe extern "C" fn posthog_stateful_get_session_id(
     })
 }
 
-/// Passively reads the session ID without refreshing expiry. Writes `NULL` if none.
-/// Free non-`NULL` output with `posthog_string_free`.
+/// Returns `true` if there is an active, non-expired session without creating,
+/// expiring, rotating, or touching it (returns `false` if `client` is `NULL`).
 #[no_mangle]
-pub unsafe extern "C" fn posthog_stateful_peek_session_id(
+pub unsafe extern "C" fn posthog_stateful_is_session_active(
     client: *const PostHogStatefulClient,
-    id_out: *mut *mut c_char,
-) -> PostHogStatus {
-    get_opt_string(client, id_out, |c| {
-        c.peek_session_id().map(|id| id.to_string())
-    })
+) -> bool {
+    catch_unwind(AssertUnwindSafe(|| {
+        client
+            .as_ref()
+            .is_some_and(|c| c.client.is_session_active())
+    }))
+    .unwrap_or(false)
 }
 
 // ---------------------------------------------------------------------------
@@ -1740,9 +1703,7 @@ pub unsafe extern "C" fn posthog_stateful_set_person_properties_for_flags(
     ffi_call(|| {
         let client = ref_arg(client, "client")?;
         let props = opt_json_object_arg(properties_json, "properties_json")?;
-        client
-            .client
-            .set_person_properties_for_flags(props, Some(reload));
+        client.client.set_person_properties_for_flags(props, reload);
         Ok(())
     })
 }
@@ -1756,7 +1717,7 @@ pub unsafe extern "C" fn posthog_stateful_reset_person_properties_for_flags(
     ffi_call(|| {
         ref_arg(client, "client")?
             .client
-            .reset_person_properties_for_flags(Some(reload));
+            .reset_person_properties_for_flags(reload);
         Ok(())
     })
 }
@@ -1775,7 +1736,7 @@ pub unsafe extern "C" fn posthog_stateful_set_group_properties_for_flags(
         let props = opt_json_object_arg(properties_json, "properties_json")?;
         client
             .client
-            .set_group_properties_for_flags(group_type, props, Some(reload));
+            .set_group_properties_for_flags(group_type, props, reload);
         Ok(())
     })
 }
@@ -1793,7 +1754,7 @@ pub unsafe extern "C" fn posthog_stateful_reset_group_properties_for_flags(
         let group_type = opt_str_arg(group_type, "group_type")?;
         client
             .client
-            .reset_group_properties_for_flags(group_type, Some(reload));
+            .reset_group_properties_for_flags(group_type, reload);
         Ok(())
     })
 }

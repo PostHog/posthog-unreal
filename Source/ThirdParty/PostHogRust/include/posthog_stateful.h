@@ -461,11 +461,10 @@ PostHogStatus posthog_stateful_get_session_id(const struct PostHogStatefulClient
                                               char **id_out);
 
 /**
- * Passively reads the session ID without refreshing expiry. Writes `NULL` if none.
- * Free non-`NULL` output with `posthog_string_free`.
+ * Returns `true` if there is an active, non-expired session without creating,
+ * expiring, rotating, or touching it (returns `false` if `client` is `NULL`).
  */
-PostHogStatus posthog_stateful_peek_session_id(const struct PostHogStatefulClient *client,
-                                               char **id_out);
+bool posthog_stateful_is_session_active(const struct PostHogStatefulClient *client);
 
 /* Capture & screen */
 

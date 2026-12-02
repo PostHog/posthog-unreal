@@ -26,7 +26,7 @@ struct POSTHOG_API FPostHogFeatureFlagResult
     UPROPERTY(BlueprintReadOnly, Category = "PostHog")
     FPostHogValue Payload;
 
-    /** Complete SDK evaluation record (including context and metadata). */
+    /** Raw SDK flag result fields (`key`, `enabled`, `variant`, `has_payload`, `payload`). */
     UPROPERTY(BlueprintReadOnly, Category = "PostHog")
     FPostHogProperties Record;
 };
@@ -53,19 +53,7 @@ struct POSTHOG_API FPostHogFeatureFlagsUpdate
     UPROPERTY(BlueprintReadOnly, Category = "PostHog")
     FPostHogFeatureFlags Snapshot;
 
-    UPROPERTY(BlueprintReadOnly, Category = "PostHog")
-    FPostHogProperties Context;
-
+    /** True if the latest feature flag load failed, returned partial results, or had invalid payloads. */
     UPROPERTY(BlueprintReadOnly, Category = "PostHog")
     bool bErrorsLoading = false;
-
-    UPROPERTY(BlueprintReadOnly, Category = "PostHog")
-    bool bPartial = false;
-
-    UPROPERTY(BlueprintReadOnly, Category = "PostHog")
-    bool bInvalidPayloads = false;
-
-    /** JSON null or `{kind, status?}` load error. */
-    UPROPERTY(BlueprintReadOnly, Category = "PostHog")
-    FPostHogValue Error;
 };

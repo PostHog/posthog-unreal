@@ -67,8 +67,63 @@ bool FPostHogFlagLookupTest::RunTest(const FString&)
     if (!Host.IsEmpty())
     {
         TestTrue(TEXT("received remote flags update"), WaitState->UpdatedEvent->Wait(5000));
+        {
+            FScopeLock Lock(&WaitState->Mutex);
+            TestFalse(TEXT("healthy remote load has no loading errors"), WaitState->Received.bErrorsLoading);
+        }
         const auto All = Client->GetFeatureFlags();
         TestTrue(TEXT("flags map available"), All.bAvailable);
+    }
+
+    Client->ShutdownAsync().Get();
+    Client.Reset();
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPostHogFlagLoadErrorTest, "PostHog.Flags.LoadFailureReportsErrorsLoading",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::ProductFilter)
+
+bool FPostHogFlagLoadErrorTest::RunTest(const FString&)
+{
+    struct FSharedErrorWaitState
+    {
+        FCriticalSection Mutex;
+        FEvent* UpdatedEvent = FPlatformProcess::GetSynchEventFromPool(true);
+        FPostHogFeatureFlagsUpdate Received;
+
+        ~FSharedErrorWaitState()
+        {
+            if (UpdatedEvent) { FPlatformProcess::ReturnSynchEventToPool(UpdatedEvent); }
+        }
+    };
+
+    auto WaitState = MakeShared<FSharedErrorWaitState, ESPMode::ThreadSafe>();
+    FPostHogConfig Config;
+    Config.ProjectToken = TEXT("phc_test_flags_error");
+    Config.Host = TEXT("http://127.0.0.1:9");
+    Config.bPreloadFeatureFlags = true;
+    Config.ShutdownTimeoutMilliseconds = 500;
+    Config.OnFeatureFlagsChanged = [WaitState](FPostHogFeatureFlagsUpdate Update)
+    {
+        if (Update.bErrorsLoading)
+        {
+            {
+                FScopeLock Lock(&WaitState->Mutex);
+                WaitState->Received = MoveTemp(Update);
+            }
+            if (WaitState->UpdatedEvent) { WaitState->UpdatedEvent->Trigger(); }
+        }
+    };
+
+    auto Client = FPostHogClient::CreateAsync(MoveTemp(Config)).Get();
+    TestTrue(TEXT("client created"), Client.IsValid());
+    if (!Client) { return false; }
+
+    TestTrue(TEXT("received failed flags update"), WaitState->UpdatedEvent->Wait(5000));
+    {
+        FScopeLock Lock(&WaitState->Mutex);
+        TestTrue(TEXT("bErrorsLoading set on failed load"), WaitState->Received.bErrorsLoading);
+        TestFalse(TEXT("snapshot unavailable without cached flags"), WaitState->Received.Snapshot.bAvailable);
     }
 
     Client->ShutdownAsync().Get();
