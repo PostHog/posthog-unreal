@@ -46,7 +46,7 @@ struct POSTHOG_API FPostHogConfig
     TFunction<void(FPostHogFeatureFlagsUpdate)> OnFeatureFlagsChanged;
 };
 
-/** Thin thread-safe Unreal adapter over the stateful Rust SDK (`posthog-stateful-ffi`). */
+/** Thin thread-safe Unreal adapter over the stateful Rust SDK (`posthog-rs-ffi`). */
 class POSTHOG_API FPostHogClient final
 {
 public:

@@ -10,7 +10,7 @@ From the repository root:
 
 ```sh
 export UE_ROOT="/path/to/UE_5.8"
-python3 scripts/build-native.py --test
+python3 scripts/fetch-native.py
 ./scripts/build-example.sh
 ./scripts/run-example.sh
 ```
