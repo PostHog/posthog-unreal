@@ -22,7 +22,6 @@ Saved/
 *.code-workspace
 
 # Build artifacts
-rust/target/
 Source/ThirdParty/PostHogRust/lib/
 artifacts/
 Examples/PostHogExample/Plugins/
