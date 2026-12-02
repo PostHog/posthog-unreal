@@ -14,7 +14,7 @@ public class PostHogRust : ModuleRules
         }
 
         string Triple;
-        string FileName = "libposthog_stateful_ffi.a";
+        string FileName = "libposthog_ffi.a";
         if (Target.Platform == UnrealTargetPlatform.Mac && Target.Architecture == UnrealArch.Arm64)
         {
             Triple = "aarch64-apple-darwin";
@@ -24,7 +24,7 @@ public class PostHogRust : ModuleRules
         else if (Target.Platform == UnrealTargetPlatform.Win64 && Target.Architecture == UnrealArch.X64)
         {
             Triple = "x86_64-pc-windows-msvc";
-            FileName = "posthog_stateful_ffi.lib";
+            FileName = "posthog_ffi.lib";
             PublicSystemLibraries.AddRange(new[] {
                 "advapi32.lib", "bcrypt.lib", "crypt32.lib", "ncrypt.lib",
                 "ntdll.lib", "ole32.lib", "shell32.lib", "userenv.lib", "ws2_32.lib"
@@ -43,7 +43,7 @@ public class PostHogRust : ModuleRules
         string Library = Path.Combine(ModuleDirectory, "lib", Triple, FileName);
         if (!File.Exists(Library))
         {
-            throw new BuildException("PostHog Rust artifact is missing. Run python3 scripts/build-native.py " + Triple + " from the plugin source checkout.");
+            throw new BuildException("PostHog native library is missing. Run python3 scripts/fetch-native.py " + Triple + " from the plugin source checkout.");
         }
         PublicAdditionalLibraries.Add(Library);
     }

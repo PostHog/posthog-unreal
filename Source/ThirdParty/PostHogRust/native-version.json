@@ -1,0 +1,21 @@
+{
+  "repository": "PostHog/posthog-rs",
+  "version": "0.3.0",
+  "targets": {
+    "aarch64-apple-darwin": {
+      "archive": "posthog-rs-ffi-0.3.0-aarch64-apple-darwin.tar.gz",
+      "library": "libposthog_ffi.a",
+      "sha256": "PENDING_POSTHOG_RS_FFI_0_3_0_RELEASE"
+    },
+    "x86_64-unknown-linux-gnu": {
+      "archive": "posthog-rs-ffi-0.3.0-x86_64-unknown-linux-gnu.tar.gz",
+      "library": "libposthog_ffi.a",
+      "sha256": "PENDING_POSTHOG_RS_FFI_0_3_0_RELEASE"
+    },
+    "x86_64-pc-windows-msvc": {
+      "archive": "posthog-rs-ffi-0.3.0-x86_64-pc-windows-msvc.zip",
+      "library": "posthog_ffi.lib",
+      "sha256": "PENDING_POSTHOG_RS_FFI_0_3_0_RELEASE"
+    }
+  }
+}
