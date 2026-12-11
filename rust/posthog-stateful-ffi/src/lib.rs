@@ -16,10 +16,12 @@ use std::time::Duration;
 
 use chrono::{DateTime, FixedOffset, NaiveDateTime, Utc};
 use posthog::stateful::{
-    self, CaptureOutcome, DeliveryOutcome, DrainReport, FeatureFlagLoadError, FeatureFlagResult,
-    FeatureFlagsUpdate, FrameLayout, FrameUnavailable, PersistenceOutcome, PixelFormat,
-    ReplayFrame, SubmitOutcome,
+    self, CaptureOutcome, DeliveryOutcome, DrainReport, FeatureFlagResult, FeatureFlagsUpdate,
+    FrameLayout, FrameUnavailable, PersistenceOutcome, PixelFormat, ReplayFrame, SubmitOutcome,
 };
+// The FFI keeps emitting `error` and `invalid_payloads` until the Unreal plugin migrates to `errors_loading`.
+#[allow(deprecated)]
+use posthog::stateful::FeatureFlagLoadError;
 use posthog::{Event, PostHogError};
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -548,6 +550,7 @@ struct FlagsUpdateJson<'a> {
     invalid_payloads: bool,
 }
 
+#[allow(deprecated)]
 fn flag_error_json(error: FeatureFlagLoadError) -> Value {
     match error {
         FeatureFlagLoadError::Network => json!({"kind": "network"}),
@@ -1174,6 +1177,7 @@ pub unsafe extern "C" fn posthog_stateful_client_new(
                     return;
                 };
                 let _callback_guard = CallbackGuard::enter(client_token);
+                #[allow(deprecated)]
                 let payload = FlagsUpdateJson {
                     flags: update.flags.as_ref().map(FlagMapJson),
                     errors_loading: update.errors_loading,
