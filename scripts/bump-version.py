@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Update the PostHog Unreal SDK version across descriptor, Rust FFI crate, lockfile, and C++ identity."""
+"""Update the PostHog Unreal SDK version across the plugin descriptor and C++ identity."""
 import argparse
 import importlib.util
 import json
@@ -29,8 +29,6 @@ def bump_version(new_version, root=ROOT):
         raise ValueError(f"Invalid semver version (omit any v prefix): {new_version!r}")
 
     descriptor_path = root / "PostHog.uplugin"
-    crate_path = root / "rust" / pkg.BRIDGE / "Cargo.toml"
-    lock_path = root / "rust/Cargo.lock"
     client_path = root / "Source/PostHog/Private/PostHogClient.cpp"
 
     descriptor = descriptor_path.read_bytes().decode("utf-8")
@@ -49,18 +47,6 @@ def bump_version(new_version, root=ROOT):
             "PostHog.uplugin Version",
         )
 
-    crate = replace_once(
-        crate_path.read_bytes().decode("utf-8"),
-        r'^(version = ")[^"\n]*(")(?=\r?$)',
-        new_version,
-        f"rust/{pkg.BRIDGE}/Cargo.toml version",
-    )
-    lock = replace_once(
-        lock_path.read_bytes().decode("utf-8"),
-        rf'^(name = "{pkg.BRIDGE}"\r?\nversion = ")[^"\n]*(")(?=\r?$)',
-        new_version,
-        "rust/Cargo.lock bridge version",
-    )
     client = replace_once(
         client_path.read_bytes().decode("utf-8"),
         r'(posthog_stateful_config_set_sdk_identity\([^,]+,\s*"posthog-unreal",\s*")[^"\n]*("\))',
@@ -70,8 +56,6 @@ def bump_version(new_version, root=ROOT):
 
     for path, content in (
         (descriptor_path, descriptor),
-        (crate_path, crate),
-        (lock_path, lock),
         (client_path, client),
     ):
         path.write_bytes(content.encode("utf-8"))
