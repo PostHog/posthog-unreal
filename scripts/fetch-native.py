@@ -103,7 +103,7 @@ def install_from_archive(
             "Re-run with --update-header if intentionally upgrading posthog-rs-ffi."
         )
 
-    lib_bytes = extract_member(archive_path, f"/lib/{lib_name}")
+    lib_bytes = extract_member(archive_path, f"-{target}/lib/{lib_name}")
     dst_dir = THIRD_PARTY / "lib" / target
     dst_dir.mkdir(parents=True, exist_ok=True)
     dst = dst_dir / lib_name
