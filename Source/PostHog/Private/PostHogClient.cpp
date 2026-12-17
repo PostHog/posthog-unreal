@@ -6,7 +6,7 @@
 #include "HAL/PlatformProcess.h"
 #include "Misc/Optional.h"
 #include "Misc/ScopeLock.h"
-#include "posthog_stateful.h"
+#include "posthog.h"
 #include <atomic>
 #if !PLATFORM_EXCEPTIONS_DISABLED
 #include <exception>

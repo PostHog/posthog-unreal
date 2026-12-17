@@ -2,37 +2,35 @@
 
 PostHog SDK for Unreal Engine, currently at pre-release `0.0.1` (**not ready for production use**; the C++, Blueprint, and C FFI API surface is subject to breaking changes before `1.0`).
 
-Unreal acts as a thin host adapter over the stateful Rust SDK (`posthog::stateful::Client`), bridged through a C FFI crate (`rust/posthog-stateful-ffi`) modeled on `posthog-rs-ffi` so it can be migrated into `posthog-rs`. Persisted client state is stored under `Saved/PostHogStateful` by default (namespaced per runtime/editor/PIE instance).
+Unreal acts as a thin host adapter over the stateful Rust SDK (`posthog::stateful::Client`), bridged through prebuilt [`posthog-rs-ffi`](https://github.com/PostHog/posthog-rs/tree/main/crates/posthog-rs-ffi) static libraries from [`PostHog/posthog-rs`](https://github.com/PostHog/posthog-rs) releases. Persisted client state is stored under `Saved/PostHogStateful` by default (namespaced per runtime/editor/PIE instance).
 
 - **Rust owns**: identity, consent, registered/person/group properties, sessions, feature flags, remote config, disk persistence, event assembly, retry/delivery, and session replay policy/JPEG encoding/delivery.
 - **Unreal owns**: `UPostHogSubsystem` game-instance lifecycle, Blueprint nodes, `PostHogAnalytics` (`IAnalyticsProvider`), engine platform context, lifecycle delegates (`Application Opened` / `Application Backgrounded`), and owning-viewport GPU readback.
 
 ## Building
 
-Requires Rust, Python 3.11+, and Unreal Engine 5.8 for editor/example builds.
+Requires Python 3.11+ and Unreal Engine 5.8 for editor/example builds (no Rust toolchain required).
 
 ```sh
-# Build and test the Rust stateful FFI and install the static library into the plugin
-python3 scripts/build-native.py --test
+# Download and verify the pinned prebuilt posthog-rs-ffi static library for your host target
+python3 scripts/fetch-native.py
 
 # Build the playable example project (macOS arm64)
 export UE_ROOT="/Users/Shared/Epic Games/UE_5.8"
 ./scripts/build-example.sh
 ```
 
-The native build writes the target static library under `Source/ThirdParty/PostHogRust/lib/<target>/`. Supported desktop targets in `PostHogRust.Build.cs`: `aarch64-apple-darwin`, `x86_64-pc-windows-msvc`, and `x86_64-unknown-linux-gnu`.
+`scripts/fetch-native.py` downloads the pinned release archive defined in `Source/ThirdParty/PostHogRust/native-version.json`, verifies its SHA-256 checksum and `posthog.h` parity, and installs the static library under `Source/ThirdParty/PostHogRust/lib/<target>/`. Supported desktop targets in `PostHogRust.Build.cs`: `aarch64-apple-darwin`, `x86_64-pc-windows-msvc`, and `x86_64-unknown-linux-gnu`.
 
 ## Testing
 
-### Rust FFI tests (also run in CI)
+### Native FFI smoke check (also run in CI)
 
 ```sh
-cargo fmt --manifest-path rust/Cargo.toml --check
-cargo clippy --manifest-path rust/Cargo.toml --all-targets --locked -- -D warnings
-cargo test --manifest-path rust/Cargo.toml --locked
+python3 scripts/fetch-native.py
 ```
 
-Integration tests in `rust/posthog-stateful-ffi/tests/ffi.rs` use `httpmock` directly—no external mock server download or secrets are required.
+CI downloads the pinned prebuilt `posthog-rs-ffi` archive on Linux, macOS, and Windows, verifies `Source/ThirdParty/PostHogRust/include/posthog.h` under strict C11/C++20 flags, and links and executes a stateful C smoke test against the static library. Rust FFI unit and integration tests live in [`PostHog/posthog-rs`](https://github.com/PostHog/posthog-rs/tree/main/crates/posthog-rs-ffi).
 
 ### Unreal automation tests and example gameplay smoke (local UE 5.8)
 
@@ -51,12 +49,12 @@ To run the remote and warm-cache feature-flag/replay automation tests without sk
 
 ## Architecture
 
-### Rust FFI (`rust/posthog-stateful-ffi`)
+### Native FFI (`posthog-rs-ffi`)
 
-Follows `posthog-rs-ffi` conventions:
+Consumes prebuilt `posthog-rs-ffi` static libraries and `Source/ThirdParty/PostHogRust/include/posthog.h` from [`PostHog/posthog-rs`](https://github.com/PostHog/posthog-rs):
 - Opaque handles (`PostHogStatefulConfig`, `PostHogStatefulClient`, `PostHogReplayFrame`) with `*_new` / `*_free`.
-- Typed C enums and structs (`PostHogStatus`, `PostHogCaptureOutcome`, `PostHogDrainReport`, `PostHogFrameUnavailable`, `PostHogSubmitOutcome`) plus `posthog_last_error()` and `posthog_string_free()`.
-- Direct typed functions for every stateful operation, `cbindgen.toml`, and `Source/ThirdParty/PostHogRust/include/posthog_stateful.h`.
+- Typed C enums and structs (`PostHogStatus`, `PostHogCaptureOutcome`, `PostHogDrainReport`, `PostHogFrameUnavailable`, `PostHogSubmitOutcome`) plus `posthog_last_error()`, `posthog_string_free()`, and `posthog_string_copy()`.
+- Version and per-platform SHA-256 checksums pinned in `Source/ThirdParty/PostHogRust/native-version.json`.
 
 ### Game-instance integration (`UPostHogSubsystem`)
 
