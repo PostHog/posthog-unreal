@@ -109,6 +109,10 @@ ShippingSpecificMacEntitlements=(FilePath="/Game/Build/Mac/Resources/Sandbox.Cli
 
 See [CONTRIBUTING.md](CONTRIBUTING.md).
 
+## Releasing
+
+Releases are semi-automated via GitHub Actions with approvals in `#approvals-client-libraries`. See [RELEASING.md](RELEASING.md).
+
 ## License
 
 [MIT](LICENSE).

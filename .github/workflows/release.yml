@@ -2,278 +2,289 @@ name: Release
 
 on:
   push:
-    tags:
-      - '[0-9]*.[0-9]*.[0-9]*'
+    branches: [main]
+    paths:
+      - '.changeset/*.md'
+      - '!.changeset/README.md'
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release
   cancel-in-progress: false
 
 jobs:
-  verify-linux:
-    name: Verify prebuilt native library (Linux glibc 2.28)
+  prepare-candidate:
+    name: Prepare release candidate
+    if: github.repository == 'PostHog/posthog-unreal' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    # Verify inside AlmaLinux 8 (glibc 2.28) to match Unreal Engine 5.8's Linux sysroot.
-    container:
-      image: quay.io/pypa/manylinux_2_28_x86_64@sha256:13fcfc34ebda190dc5781b8abef30bb4ebd41b947cc9e48af93a21ce73492fd4
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Set up Python
-        shell: bash
-        run: |
-          set -euo pipefail
-          test -x /opt/python/cp313-cp313/bin/python
-          echo "/opt/python/cp313-cp313/bin" >> "$GITHUB_PATH"
-
-      - name: Verify SDK version declarations
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
-            python scripts/package-plugin.py check-version --tag "${GITHUB_REF_NAME}"
-          else
-            python scripts/package-plugin.py check-version
-          fi
-
-      - name: Fetch and verify prebuilt posthog-rs-ffi library
-        run: python scripts/fetch-native.py
-
-      - name: Verify static library link and glibc 2.28 compatibility
-        shell: bash
-        run: |
-          set -euo pipefail
-          cc -std=c11 -Wall -Wextra -Werror -x c -fsyntax-only Source/ThirdParty/PostHogRust/include/posthog.h
-          c++ -std=c++20 -Wall -Wextra -Werror -x c++ -fsyntax-only Source/ThirdParty/PostHogRust/include/posthog.h
-          cat <<'EOF' > "$RUNNER_TEMP/smoke.c"
-          #include "posthog.h"
-          int main(void) {
-            PostHogStatefulConfig *cfg = posthog_stateful_config_new("phc_release");
-            if (!cfg) { return 1; }
-            if (posthog_stateful_config_set_disabled(cfg, true) != POSTHOG_STATUS_OK) { return 2; }
-            PostHogStatefulClient *client = posthog_stateful_client_new(cfg);
-            posthog_stateful_config_free(cfg);
-            if (!client || !posthog_stateful_is_disabled(client)) { return 3; }
-            posthog_stateful_client_free(client);
-            return 0;
-          }
-          EOF
-          cc -std=c11 -Wall -Wextra -Werror -ISource/ThirdParty/PostHogRust/include \
-            "$RUNNER_TEMP/smoke.c" \
-            Source/ThirdParty/PostHogRust/lib/x86_64-unknown-linux-gnu/libposthog_ffi.a \
-            -lgcc_s -lutil -lrt -lpthread -lm -ldl -o "$RUNNER_TEMP/smoke"
-          "$RUNNER_TEMP/smoke"
-          archive_syms=$(readelf -sW Source/ThirdParty/PostHogRust/lib/x86_64-unknown-linux-gnu/libposthog_ffi.a)
-          dyn_syms=$(readelf --dyn-syms -W "$RUNNER_TEMP/smoke")
-          if grep -E '__isoc23_|GLIBC_([3-9]|2\.(29|[3-9][0-9]))' <<<"$archive_syms"$'\n'"$dyn_syms"; then
-            echo "Found symbols newer than glibc 2.28" >&2
-            exit 1
-          fi
-
-  verify-native:
-    name: Verify prebuilt native library (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Verify SDK version declarations (macOS)
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
-            python3 scripts/package-plugin.py check-version --tag "${GITHUB_REF_NAME}"
-          else
-            python3 scripts/package-plugin.py check-version
-          fi
-
-      - name: Verify SDK version declarations (Windows)
-        if: runner.os == 'Windows'
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
-            python scripts/package-plugin.py check-version --tag "${GITHUB_REF_NAME}"
-          else
-            python scripts/package-plugin.py check-version
-          fi
-
-      - name: Fetch and verify prebuilt posthog-rs-ffi library (macOS)
-        if: runner.os == 'macOS'
-        run: python3 scripts/fetch-native.py
-
-      - name: Fetch and verify prebuilt posthog-rs-ffi library (Windows)
-        if: runner.os == 'Windows'
-        run: python scripts/fetch-native.py
-
-      - name: Verify static library link (macOS)
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          set -euo pipefail
-          clang -std=c11 -Wall -Wextra -Werror -x c -fsyntax-only Source/ThirdParty/PostHogRust/include/posthog.h
-          clang++ -std=c++20 -Wall -Wextra -Werror -x c++ -fsyntax-only Source/ThirdParty/PostHogRust/include/posthog.h
-          cat <<'EOF' > "$RUNNER_TEMP/smoke.c"
-          #include "posthog.h"
-          int main(void) {
-            PostHogStatefulConfig *cfg = posthog_stateful_config_new("phc_release");
-            if (!cfg) { return 1; }
-            if (posthog_stateful_config_set_disabled(cfg, true) != POSTHOG_STATUS_OK) { return 2; }
-            PostHogStatefulClient *client = posthog_stateful_client_new(cfg);
-            posthog_stateful_config_free(cfg);
-            if (!client || !posthog_stateful_is_disabled(client)) { return 3; }
-            posthog_stateful_client_free(client);
-            return 0;
-          }
-          EOF
-          clang -std=c11 -Wall -Wextra -Werror -ISource/ThirdParty/PostHogRust/include \
-            "$RUNNER_TEMP/smoke.c" \
-            Source/ThirdParty/PostHogRust/lib/aarch64-apple-darwin/libposthog_ffi.a \
-            -framework Security -framework SystemConfiguration -framework CoreFoundation -framework Foundation \
-            -lresolv -liconv -lobjc -o "$RUNNER_TEMP/smoke_static"
-          "$RUNNER_TEMP/smoke_static"
-
-      - name: Verify static library link (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $PSNativeCommandUseErrorActionPreference = $true
-          $smokeC = Join-Path $env:RUNNER_TEMP 'smoke.c'
-          @'
-          #include "posthog.h"
-          int main(void) {
-            PostHogStatefulConfig *cfg = posthog_stateful_config_new("phc_release");
-            if (!cfg) { return 1; }
-            if (posthog_stateful_config_set_disabled(cfg, true) != POSTHOG_STATUS_OK) { return 2; }
-            PostHogStatefulClient *client = posthog_stateful_client_new(cfg);
-            posthog_stateful_config_free(cfg);
-            if (!client || !posthog_stateful_is_disabled(client)) { return 3; }
-            posthog_stateful_client_free(client);
-            return 0;
-          }
-          '@ | Set-Content -Path $smokeC -Encoding ascii
-          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-          if ([string]::IsNullOrWhiteSpace($vsPath)) { throw 'Visual Studio Build Tools not found' }
-          $vcvars = Join-Path $vsPath 'VC\Auxiliary\Build\vcvars64.bat'
-          $smokeObj = Join-Path $env:RUNNER_TEMP 'smoke.obj'
-          $smokeExe = Join-Path $env:RUNNER_TEMP 'smoke.exe'
-          cmd /c "call `"$vcvars`" && cl /nologo /std:c++20 /EHsc /W4 /WX /Zs /Tp Source\ThirdParty\PostHogRust\include\posthog.h && cl /nologo /MD /std:c11 /W4 /WX /ISource\ThirdParty\PostHogRust\include `"$smokeC`" Source\ThirdParty\PostHogRust\lib\x86_64-pc-windows-msvc\posthog_ffi.lib advapi32.lib bcrypt.lib crypt32.lib ncrypt.lib ntdll.lib ole32.lib shell32.lib userenv.lib ws2_32.lib /Fo:`"$smokeObj`" /Fe:`"$smokeExe`" && `"$smokeExe`""
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-  package:
-    name: Assemble drop-in plugin ZIP
-    needs: [verify-linux, verify-native]
-    runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
-      version: ${{ steps.pack.outputs.version }}
+      version: ${{ steps.plan.outputs.version }}
+      source-sha: ${{ steps.plan.outputs.source-sha }}
+      tree-sha: ${{ steps.plan.outputs.tree-sha }}
+      patch-sha256: ${{ steps.plan.outputs.patch-sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # Queued runs consume the intents still pending on main, not a stale push.
+          ref: main
+          fetch-depth: 0
           persist-credentials: false
-
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
-
-      - name: Run packaging unit tests
-        run: python -m unittest discover -s Tests -p 'test_package_plugin.py'
-
-      - name: Stage verified prebuilt native archives and notices
-        run: python scripts/package-plugin.py stage --all --output artifacts/native
-
-      - name: Package drop-in plugin ZIP
-        id: pack
+      - uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
+        with:
+          version: 11.13.1
+          runtime: node@24
+          install: false
+      - name: Apply pending change intents without committing
+        id: plan
         shell: bash
         run: |
           set -euo pipefail
-          version=$(python scripts/package-plugin.py check-version)
-          python scripts/package-plugin.py package --native artifacts/native --output artifacts/releases
-          (cd artifacts/releases && sha256sum --check SHA256SUMS)
-          echo "version=$version" >> "$GITHUB_OUTPUT"
+          old_version=$(python -c 'import json; print(json.load(open("package.json"))["version"])')
+          pnpm version -r
+          new_version=$(python -c 'import json; print(json.load(open("package.json"))["version"])')
+          if [ "$old_version" = "$new_version" ]; then
+            echo "No pending releasable change intents"
+            exit 0
+          fi
+          python scripts/bump-version.py
+          python scripts/package-plugin.py check-version --tag "$new_version"
+          git add CHANGELOG.md package.json .changeset PostHog.uplugin Source/PostHog/Private/PostHogClient.cpp
+          mkdir -p artifacts/release-candidate
+          git diff --cached --binary > artifacts/release-candidate/release.patch
+          source_sha=$(git rev-parse HEAD)
+          tree_sha=$(git write-tree)
+          patch_sha256=$(sha256sum artifacts/release-candidate/release.patch | awk '{print $1}')
           {
-            echo "## PostHog Unreal SDK $version"
-            echo '```'
-            cat artifacts/releases/SHA256SUMS
-            echo '```'
+            echo "version=$new_version"
+            echo "source-sha=$source_sha"
+            echo "tree-sha=$tree_sha"
+            echo "patch-sha256=$patch_sha256"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "## Release candidate $new_version"
+            echo "Source commit: $source_sha"
+            echo "Candidate tree: $tree_sha"
+            echo "Patch SHA-256: $patch_sha256"
+            echo "Review the release-candidate and posthog-unreal-plugin artifacts before approving publication. No commit has been made."
           } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.plan.outputs.version != ''
+        with:
+          name: release-candidate-${{ steps.plan.outputs.source-sha }}
+          path: artifacts/release-candidate/release.patch
+          if-no-files-found: error
+          retention-days: 5
+          overwrite: true
+
+  verify:
+    needs: prepare-candidate
+    if: needs.prepare-candidate.outputs.version != ''
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ needs.prepare-candidate.outputs.source-sha }}
+      candidate-patch-sha256: ${{ needs.prepare-candidate.outputs.patch-sha256 }}
+      candidate-tree-sha: ${{ needs.prepare-candidate.outputs.tree-sha }}
+      candidate-version: ${{ needs.prepare-candidate.outputs.version }}
+
+  notify-approval-needed:
+    name: Notify Slack - Approval Needed
+    needs: verify
+    uses: posthog/.github/.github/workflows/notify-approval-needed.yml@5ba5d24966f2c416ca792654638e4ce6f19f545b # main
+    with:
+      slack_channel_id: ${{ vars.SLACK_APPROVALS_CLIENT_LIBRARIES_CHANNEL_ID }}
+      slack_user_group_id: ${{ vars.GROUP_CLIENT_LIBRARIES_SLACK_GROUP_ID }}
+      checkout_repository: false
+      tag_pattern: '[0-9]*'
+      tag_sort: version
+    secrets:
+      slack_bot_token: ${{ secrets.SLACK_CLIENT_LIBRARIES_BOT_TOKEN }}
+      posthog_project_api_key: ${{ secrets.POSTHOG_PROJECT_API_KEY }}
+
+  preserve-slack-thread:
+    name: Preserve Slack thread
+    needs: notify-approval-needed
+    if: needs.notify-approval-needed.outputs.slack_ts != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    continue-on-error: true
+    steps:
+      - name: Save approval thread timestamp
+        env:
+          THREAD_TS: ${{ needs.notify-approval-needed.outputs.slack_ts }}
+        run: printf '%s' "$THREAD_TS" > thread-ts.txt
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: posthog-unreal-plugin
+          name: release-slack-thread-${{ github.run_attempt }}
+          path: thread-ts.txt
+          retention-days: 30
+          if-no-files-found: error
+
+  publish:
+    name: Commit and publish approved release
+    needs: [prepare-candidate, verify, notify-approval-needed]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: Release
+    steps:
+      - name: Notify Slack - Approved
+        if: needs.notify-approval-needed.outputs.slack_ts != ''
+        continue-on-error: true
+        uses: posthog/.github/.github/actions/slack-thread-reply@cb0979b67dcd585828b61ac45927eef4da8f6287 # main
+        with:
+          slack_bot_token: ${{ secrets.SLACK_CLIENT_LIBRARIES_BOT_TOKEN }}
+          slack_channel_id: ${{ vars.SLACK_APPROVALS_CLIENT_LIBRARIES_CHANNEL_ID }}
+          thread_ts: ${{ needs.notify-approval-needed.outputs.slack_ts }}
+          message: "✅ Release approved! Publishing release..."
+          emoji_reaction: "white_check_mark"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare-candidate.outputs.source-sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-candidate-${{ needs.prepare-candidate.outputs.source-sha }}
+          path: artifacts/release-candidate
+      - name: Apply the verified candidate
+        env:
+          SOURCE_SHA: ${{ needs.prepare-candidate.outputs.source-sha }}
+          PATCH_SHA256: ${{ needs.prepare-candidate.outputs.patch-sha256 }}
+          TREE_SHA: ${{ needs.prepare-candidate.outputs.tree-sha }}
+          VERSION: ${{ needs.prepare-candidate.outputs.version }}
+        run: |
+          python scripts/release-candidate.py artifacts/release-candidate/release.patch \
+            --source "$SOURCE_SHA" --sha256 "$PATCH_SHA256" --tree "$TREE_SHA" --version "$VERSION"
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: releaser
+        with:
+          client-id: ${{ secrets.GH_APP_POSTHOG_UNREAL_RELEASER_APP_ID }}
+          private-key: ${{ secrets.GH_APP_POSTHOG_UNREAL_RELEASER_PRIVATE_KEY }}
+          permission-contents: write
+      - name: Create signed version commit without overwriting concurrent changes
+        id: commit
+        env:
+          GH_TOKEN: ${{ steps.releaser.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          NEW_VERSION: ${{ needs.prepare-candidate.outputs.version }}
+          EXPECTED_TREE_SHA: ${{ needs.prepare-candidate.outputs.tree-sha }}
+        run: python scripts/commit-release.py
+      - name: Check out the signed commit and verify its tested tree
+        env:
+          RELEASE_SHA: ${{ steps.commit.outputs.sha }}
+          TREE_SHA: ${{ needs.prepare-candidate.outputs.tree-sha }}
+          VERSION: ${{ needs.prepare-candidate.outputs.version }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin "$RELEASE_SHA"
+          git checkout --detach "$RELEASE_SHA"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$TREE_SHA"
+          git diff --exit-code
+          python scripts/package-plugin.py check-version --tag "$VERSION"
+      - name: Stage prebuilt native libraries and assemble final drop-in plugin ZIP
+        run: |
+          set -euo pipefail
+          python -m unittest discover -s Tests -p 'test_*.py'
+          python scripts/package-plugin.py stage --all --output artifacts/native
+          python scripts/package-plugin.py package --native artifacts/native --output artifacts/releases
+          git diff --exit-code
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-assets
           path: |
             artifacts/releases/posthog-unreal-*.zip
             artifacts/releases/SHA256SUMS
           if-no-files-found: error
-          retention-days: 14
           overwrite: true
-
-  publish:
-    name: Publish GitHub Release
-    needs: package
-    if: github.repository == 'PostHog/posthog-unreal' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.13'
-
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: posthog-unreal-plugin
-          path: artifacts/releases
-
-      - name: Verify tag, main ancestry, and checksums and create GitHub Release
+      - name: Verify immutable source and publish GitHub Release
         env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ needs.package.outputs.version }}
-        shell: bash
+          GH_TOKEN: ${{ steps.releaser.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.prepare-candidate.outputs.version }}
+          SOURCE_SHA: ${{ steps.commit.outputs.sha }}
         run: |
           set -euo pipefail
-          python scripts/package-plugin.py check-version --tag "${GITHUB_REF_NAME}"
-          test "$VERSION" = "${GITHUB_REF_NAME}"
-          tag_info=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${GITHUB_REF_NAME}" --jq '"\(.object.type) \(.object.sha)"')
-          read -r tag_type tag_sha <<<"$tag_info"
-          while [[ "$tag_type" == "tag" ]]; do
-            tag_info=$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/${tag_sha}" --jq '"\(.object.type) \(.object.sha)"')
-            read -r tag_type tag_sha <<<"$tag_info"
-          done
-          if [[ "$tag_type" != "commit" || "$tag_sha" != "${GITHUB_SHA}" ]]; then
-            echo "Refusing to publish: remote tag ${GITHUB_REF_NAME} resolves to ${tag_type} ${tag_sha}, expected commit ${GITHUB_SHA}" >&2
-            exit 1
-          fi
-          compare_status=$(gh api "repos/${GITHUB_REPOSITORY}/compare/main...${GITHUB_SHA}" --jq '.status')
-          if [[ "$compare_status" != "identical" && "$compare_status" != "behind" ]]; then
-            echo "Refusing to publish tag ${GITHUB_REF_NAME} (${GITHUB_SHA}): not on main (status=${compare_status})" >&2
-            exit 1
-          fi
           cd artifacts/releases
           sha256sum --check SHA256SUMS
+          tag_ref="refs/tags/$VERSION"
+          existing=$(gh api "repos/$GH_REPO/git/matching-refs/tags/$VERSION" --jq ".[] | select(.ref == \"$tag_ref\") | .ref")
+          if [ -n "$existing" ]; then
+            test "$(gh api "repos/$GH_REPO/commits/$VERSION" --jq '.sha')" = "$SOURCE_SHA"
+          else
+            gh api "repos/$GH_REPO/git/refs" -f ref="$tag_ref" -f sha="$SOURCE_SHA"
+          fi
           flags=(--verify-tag --generate-notes)
           if [[ "$VERSION" == 0.* || "$VERSION" == *-* ]]; then
             flags+=(--prerelease --latest=false)
           fi
           gh release create "$VERSION" "posthog-unreal-${VERSION}.zip" SHA256SUMS \
-            --repo "$GITHUB_REPOSITORY" \
+            --repo "$GH_REPO" \
             --title "PostHog Unreal $VERSION" \
             --notes "Drop-in Unreal Engine 5.8 plugin for C++ projects. Download \`posthog-unreal-${VERSION}.zip\` below (not the GitHub source archive) and copy its \`PostHog/\` folder into your project's \`Plugins/\` directory. Prebuilt static libraries for macOS arm64, Linux x64, and Windows x64 are bundled — no Rust toolchain is required." \
             "${flags[@]}"
+
+  notify-result:
+    name: Notify Slack/PostHog - Release Result
+    needs: [prepare-candidate, verify, notify-approval-needed, publish]
+    if: always() && (failure() || cancelled() || needs.publish.result == 'success')
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Check whether release was rejected
+        id: check-failure
+        if: needs.publish.result == 'failure' || needs.publish.result == 'cancelled'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          rejected=$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID/approvals" --jq 'any(.[]; .state == "rejected")')
+          echo "was_rejected=$rejected" >> "$GITHUB_OUTPUT"
+      - name: Send failure event to PostHog
+        if: steps.check-failure.outputs.was_rejected != 'true' && (failure() || needs.prepare-candidate.result == 'failure' || needs.verify.result == 'failure' || needs.notify-approval-needed.result == 'failure' || needs.publish.result == 'failure')
+        continue-on-error: true
+        uses: PostHog/posthog-github-action@e2b4660315e1cdf938f7917358f25e47f566535e # v2.0.0
+        with:
+          posthog-token: ${{ secrets.POSTHOG_PROJECT_API_KEY }}
+          event: posthog-sdk-github-release-workflow-failure
+          properties: >-
+            {
+              "repository": "${{ github.repository }}",
+              "sdk": "posthog-unreal",
+              "packageName": "posthog-unreal",
+              "packageVersion": "${{ needs.prepare-candidate.outputs.version || 'unknown' }}",
+              "actionUrl": "https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}",
+              "alertText": "posthog-unreal release failed"
+            }
+      - name: Notify Slack - Released
+        if: always() && needs.publish.result == 'success' && needs.notify-approval-needed.outputs.slack_ts != ''
+        uses: posthog/.github/.github/actions/slack-thread-reply@cb0979b67dcd585828b61ac45927eef4da8f6287 # main
+        with:
+          slack_bot_token: ${{ secrets.SLACK_CLIENT_LIBRARIES_BOT_TOKEN }}
+          slack_channel_id: ${{ vars.SLACK_APPROVALS_CLIENT_LIBRARIES_CHANNEL_ID }}
+          thread_ts: ${{ needs.notify-approval-needed.outputs.slack_ts }}
+          message: "🚀 posthog-unreal@${{ needs.prepare-candidate.outputs.version }} released successfully! <https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}|View run>"
+          emoji_reaction: "rocket"
+      - name: Notify Slack - Rejected
+        if: always() && steps.check-failure.outputs.was_rejected == 'true' && needs.notify-approval-needed.outputs.slack_ts != ''
+        continue-on-error: true
+        uses: posthog/.github/.github/actions/slack-thread-reply@cb0979b67dcd585828b61ac45927eef4da8f6287 # main
+        with:
+          slack_bot_token: ${{ secrets.SLACK_CLIENT_LIBRARIES_BOT_TOKEN }}
+          slack_channel_id: ${{ vars.SLACK_APPROVALS_CLIENT_LIBRARIES_CHANNEL_ID }}
+          thread_ts: ${{ needs.notify-approval-needed.outputs.slack_ts }}
+          message: "🚫 Release posthog-unreal@${{ needs.prepare-candidate.outputs.version }} was rejected. <https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}|View run>"
+          emoji_reaction: "no_entry_sign"
