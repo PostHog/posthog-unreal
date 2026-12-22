@@ -1,21 +1,21 @@
 {
   "repository": "PostHog/posthog-rs",
-  "version": "0.3.0",
+  "version": "0.5.0",
   "targets": {
     "aarch64-apple-darwin": {
-      "archive": "posthog-rs-ffi-0.3.0-aarch64-apple-darwin.tar.gz",
+      "archive": "posthog-rs-ffi-0.5.0-aarch64-apple-darwin.tar.gz",
       "library": "libposthog_ffi.a",
-      "sha256": "47fced67d6e5ea501e81d163ebe7740f57b3d2e30035bb3843629587402b8cd9"
+      "sha256": "1ede2074a4a971f2ae739fb9265c6a97278490ee33a105ef2ca1c7d4ed0fa6b8"
     },
     "x86_64-unknown-linux-gnu": {
-      "archive": "posthog-rs-ffi-0.3.0-x86_64-unknown-linux-gnu.tar.gz",
+      "archive": "posthog-rs-ffi-0.5.0-x86_64-unknown-linux-gnu.tar.gz",
       "library": "libposthog_ffi.a",
-      "sha256": "116440b5c7c95e1eb84f974b8f10b38106af7714e0a18f589c641066746c7d6d"
+      "sha256": "7b60077460ade1e82fdec1aa26acceb40ac3da1963d10be802420c68a2888481"
     },
     "x86_64-pc-windows-msvc": {
-      "archive": "posthog-rs-ffi-0.3.0-x86_64-pc-windows-msvc.zip",
+      "archive": "posthog-rs-ffi-0.5.0-x86_64-pc-windows-msvc.zip",
       "library": "posthog_ffi.lib",
-      "sha256": "c57c55b9d2eb2bed6289384a2b791fd53c6a11d8dca57ec28547160c728f8c8f"
+      "sha256": "56ec96b3078b1ce7dbac42c99ba54862b07896123cd46641627251cef9f0448e"
     }
   }
 }

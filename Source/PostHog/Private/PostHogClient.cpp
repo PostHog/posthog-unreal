@@ -689,7 +689,11 @@ void FPostHogClient::ShutdownAll()
     for (const auto& State : Active)
     {
         State->bClosed.store(true);
-        if (State->Native) { posthog_stateful_shutdown(State->Native, nullptr); }
+        if (State->Native)
+        {
+            posthog_stateful_shutdown(State->Native, nullptr);
+            posthog_stateful_detach_callbacks(State->Native);
+        }
     }
     Active.Empty();
     if (IdleEvent)
