@@ -34,12 +34,14 @@ struct POSTHOG_API FPostHogConfig
     FPostHogProperties Context;
     /**
      * Synchronous event filter/mutator. Return false to drop. Must be thread-safe and non-throwing.
+     * Must not block waiting on the game thread (module teardown waits for in-flight callbacks to exit).
      * May still finish or be destroyed asynchronously off the game thread after ShutdownAsync() / ~FPostHogClient(),
      * so captures must be thread-safe and self-owning (values, TSharedPtr/TWeakPtr/TWeakObjectPtr — not raw stack pointers or references).
      */
     TFunction<bool(FJsonObject&)> BeforeSend;
     /**
      * Optional feature-flags update listener invoked on an SDK background thread. Must be thread-safe and non-throwing.
+     * Must not block waiting on the game thread (module teardown waits for in-flight callbacks to exit).
      * May still finish or be destroyed asynchronously off the game thread after ShutdownAsync() / ~FPostHogClient(),
      * so captures must be thread-safe and self-owning (values, TSharedPtr/TWeakPtr/TWeakObjectPtr — not raw stack pointers or references).
      */

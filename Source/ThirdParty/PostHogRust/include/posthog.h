@@ -117,6 +117,28 @@ typedef int32_t PostHogFlagState;
 #endif // __cplusplus
 
 /**
+ * Severity of an SDK log message.
+ */
+enum PostHogLogLevel
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : int32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+  POSTHOG_LOG_LEVEL_TRACE = 0,
+  POSTHOG_LOG_LEVEL_DEBUG = 1,
+  POSTHOG_LOG_LEVEL_INFO = 2,
+  POSTHOG_LOG_LEVEL_WARN = 3,
+  POSTHOG_LOG_LEVEL_ERROR = 4,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum PostHogLogLevel PostHogLogLevel;
+#else
+typedef int32_t PostHogLogLevel;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+/**
  * State persistence progress for a flush or shutdown operation.
  */
 enum PostHogPersistenceOutcome
@@ -339,6 +361,15 @@ typedef struct PostHogStatefulClient PostHogStatefulClient;
 typedef struct PostHogStatefulConfig PostHogStatefulConfig;
 
 /**
+ * Receives an SDK log message. `message` is NUL-terminated UTF-8 and valid
+ * only during the call; copy it to keep it. May run on any thread, including
+ * SDK background threads, and on several threads at once. The SDK can be
+ * holding internal locks when it logs, so don't call PostHog functions from
+ * the callback, and return quickly.
+ */
+typedef void (*PostHogLogCallback)(PostHogLogLevel level, const char *message, void *user_data);
+
+/**
  * Synchronous event hook called before admission (on the capturing thread for
  * analytics, and on the encoder worker for replay screenshots).
  *
@@ -455,12 +486,16 @@ PostHogStatus posthog_options_set_max_queue_size(struct PostHogOptions *options,
 
 /**
  * Timeout for capture and flag definition requests in seconds. Defaults to 30.
+ * A flag read's retry of a failed startup definitions load uses
+ * `posthog_options_set_feature_flags_request_timeout_seconds` instead.
  */
 PostHogStatus posthog_options_set_request_timeout_seconds(struct PostHogOptions *options,
                                                           uint64_t value);
 
 /**
  * Timeout for remote `/flags` requests in seconds. Defaults to 3.
+ * Also bounds a flag read's retry of a failed startup definitions load,
+ * which the read waits for.
  */
 PostHogStatus posthog_options_set_feature_flags_request_timeout_seconds(struct PostHogOptions *options,
                                                                         uint64_t value);
@@ -479,6 +514,9 @@ PostHogStatus posthog_options_set_max_capture_attempts(struct PostHogOptions *op
 
 /**
  * Interval for polling local evaluation definitions in seconds. Defaults to 30.
+ * Values below 5 are raised to 5 with a warning. 0 disables automatic polling,
+ * with a warning; definitions still load when the client is created and on
+ * `posthog_reload_feature_flags`. `posthog_set_log_callback` shows the warnings.
  */
 PostHogStatus posthog_options_set_poll_interval_seconds(struct PostHogOptions *options,
                                                         uint64_t value);
@@ -707,6 +745,23 @@ PostHogStatus posthog_flags_keys(const struct PostHogFlags *flags, char **keys_j
 struct PostHogFlags *posthog_flags_only_accessed(const struct PostHogFlags *flags);
 
 /**
+ * Sends SDK log messages at `min_level` (a `PostHogLogLevel` value) and above
+ * to `callback` for the rest of the process. `POSTHOG_LOG_LEVEL_WARN` shows
+ * the SDK's warnings and errors, such as a raised or disabled flag poll
+ * interval. `callback` gets `user_data` back, so `user_data` must stay valid
+ * for the rest of the process.
+ *
+ * Install it before creating clients, since messages logged earlier are lost.
+ * Only the first successful call installs a callback; later calls return
+ * `POSTHOG_STATUS_INVALID_ARGUMENT` and keep the first one. They also fail if
+ * another Rust library in the process already installed a global `tracing`
+ * subscriber. The callback must not unwind.
+ */
+PostHogStatus posthog_set_log_callback(PostHogLogCallback callback,
+                                       void *user_data,
+                                       int32_t min_level);
+
+/**
  * Creates stateful client configuration for a project token (`phc_...`).
  * Returns `NULL` on error. Free with `posthog_stateful_config_free`.
  */
@@ -891,11 +946,38 @@ PostHogStatus posthog_stateful_flush(const struct PostHogStatefulClient *client,
  * Closes admission, waits up to the configured shutdown timeout for state
  * persistence and delivery, and prevents new host callback invocations
  * without blocking on any callback already in flight (waiting for in-flight
- * callbacks is deferred to `posthog_stateful_client_free`). `report_out`
- * may be `NULL`.
+ * callbacks is deferred to `posthog_stateful_detach_callbacks` or
+ * `posthog_stateful_client_free`). `report_out` may be `NULL`.
  */
 PostHogStatus posthog_stateful_shutdown(const struct PostHogStatefulClient *client,
                                         struct PostHogDrainReport *report_out);
+
+/**
+ * Detaches this client's host callbacks (`before_send`, `on_feature_flags`,
+ * and `on_error`), preventing new invocations and blocking until any
+ * callback already in flight on another thread has exited.
+ *
+ * Intended for C/C++ hosts (such as plugin or DLL teardown) that must
+ * guarantee none of this client's callback code is still executing before
+ * unloading, even if the client handle is freed later. The process-wide
+ * callback installed via `posthog_set_log_callback` is unaffected and must
+ * remain valid for the life of the process.
+ *
+ * Unlike `posthog_stateful_shutdown`, this call does not apply
+ * `shutdown_timeout_ms` and waits indefinitely until in-flight callbacks
+ * return. Do not call this from a thread that an in-flight callback might
+ * block waiting on (for example, a game or UI thread that a callback
+ * marshals onto), or the call will deadlock.
+ *
+ * Safe to call multiple times or before/after `posthog_stateful_shutdown`
+ * (if `before_send` was registered, events captured after detaching are
+ * dropped rather than bypassing the hook). When called re-entrantly from
+ * inside one of this client's own callbacks, it suppresses future callbacks
+ * and returns immediately without waiting for in-flight callbacks to avoid
+ * deadlock; call from outside any callback to wait for all in-flight
+ * callbacks to exit.
+ */
+PostHogStatus posthog_stateful_detach_callbacks(const struct PostHogStatefulClient *client);
 
 /**
  * Returns `true` if the client is disabled (or if `client` is `NULL`).
