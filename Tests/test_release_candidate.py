@@ -62,16 +62,11 @@ class ReleaseCandidateTests(unittest.TestCase):
 
         metadata = json.loads((self.root / "package.json").read_text(encoding="utf-8"))
         metadata["version"] = "0.0.1"
-        (self.root / "package.json").write_text(
-            json.dumps(metadata, indent=2) + "\n",
-            encoding="utf-8",
-            newline="\n",
-        )
+        self.write_utf8("package.json", json.dumps(metadata, indent=2) + "\n")
         BUMP.bump_version(None, self.root)
-        (self.root / ".changeset/ready.md").write_text(
+        self.write_utf8(
+            ".changeset/ready.md",
             "---\n'posthog-unreal': patch\n---\n\nPending release\n",
-            encoding="utf-8",
-            newline="\n",
         )
         self.git("init", "-q")
         self.git("config", "core.autocrlf", "false")
@@ -83,22 +78,16 @@ class ReleaseCandidateTests(unittest.TestCase):
 
         metadata = json.loads((self.root / "package.json").read_text(encoding="utf-8"))
         metadata["version"] = "0.0.2"
-        (self.root / "package.json").write_text(
-            json.dumps(metadata, indent=2) + "\n",
-            encoding="utf-8",
-            newline="\n",
-        )
+        self.write_utf8("package.json", json.dumps(metadata, indent=2) + "\n")
         BUMP.bump_version(None, self.root)
-        (self.root / "CHANGELOG.md").write_text(
+        self.write_utf8(
+            "CHANGELOG.md",
             "# Changelog\n\n## 0.0.2\n\n### Patch Changes\n\n- Pending release\n",
-            encoding="utf-8",
-            newline="\n",
         )
         (self.root / ".changeset/ready.md").unlink()
-        (self.root / ".changeset/ledger.yaml").write_text(
+        self.write_utf8(
+            ".changeset/ledger.yaml",
             'posthog-unreal@0.0.2:\n  dir: ""\n  intents:\n    - ready\n',
-            encoding="utf-8",
-            newline="\n",
         )
         self.git(
             "add",
@@ -138,6 +127,9 @@ class ReleaseCandidateTests(unittest.TestCase):
 
     def git(self, *args: str) -> str:
         return subprocess.check_output(["git", *args], cwd=self.root, text=True).strip()
+
+    def write_utf8(self, rel_path: str, content: str) -> None:
+        (self.root / rel_path).write_bytes(content.encode("utf-8"))
 
     def github(self, command, **kwargs):
         if command[0] != "gh":
@@ -260,7 +252,7 @@ class ReleaseCandidateTests(unittest.TestCase):
         self.assertFalse(self.output.exists())
 
     def test_unexpected_staged_path_or_readme_deletion_is_rejected(self):
-        (self.root / "README.md").write_text("tampered\n", encoding="utf-8", newline="\n")
+        self.write_utf8("README.md", "tampered\n")
         self.git("add", "README.md")
         tampered_tree = self.git("write-tree")
         with patch.dict(os.environ, EXPECTED_TREE_SHA=tampered_tree):
@@ -323,7 +315,7 @@ class ReleaseCandidateTests(unittest.TestCase):
     def test_find_version_commit_recovers_after_main_advances(self):
         release_sha = self.git("commit-tree", self.tree, "-p", self.source, "-m", "chore: release 0.0.2 [version bump] [skip ci]")
         self.git("checkout", "--detach", release_sha)
-        (self.root / "README.md").write_text("subsequent merge after version commit\n", encoding="utf-8", newline="\n")
+        self.write_utf8("README.md", "subsequent merge after version commit\n")
         self.git("add", "README.md")
         self.git("-c", "commit.gpgsign=false", "commit", "-qm", "feat: subsequent PR merged on main")
 
@@ -525,10 +517,9 @@ class ReleaseCandidateTests(unittest.TestCase):
 
     def test_subsequent_release_updating_existing_ledger_succeeds(self):
         self.restore_source()
-        (self.root / ".changeset/ledger.yaml").write_text(
+        self.write_utf8(
+            ".changeset/ledger.yaml",
             'posthog-unreal@0.0.1:\n  dir: ""\n  intents:\n    - initial\n',
-            encoding="utf-8",
-            newline="\n",
         )
         self.git("add", ".changeset/ledger.yaml")
         self.git("-c", "commit.gpgsign=false", "commit", "-qm", "previous release with ledger")
@@ -537,23 +528,17 @@ class ReleaseCandidateTests(unittest.TestCase):
 
         metadata = json.loads((self.root / "package.json").read_text(encoding="utf-8"))
         metadata["version"] = "0.0.2"
-        (self.root / "package.json").write_text(
-            json.dumps(metadata, indent=2) + "\n",
-            encoding="utf-8",
-            newline="\n",
-        )
+        self.write_utf8("package.json", json.dumps(metadata, indent=2) + "\n")
         BUMP.bump_version(None, self.root)
-        (self.root / "CHANGELOG.md").write_text(
+        self.write_utf8(
+            "CHANGELOG.md",
             "# Changelog\n\n## 0.0.2\n\n### Patch Changes\n\n- Pending release\n",
-            encoding="utf-8",
-            newline="\n",
         )
         (self.root / ".changeset/ready.md").unlink()
-        (self.root / ".changeset/ledger.yaml").write_text(
+        self.write_utf8(
+            ".changeset/ledger.yaml",
             'posthog-unreal@0.0.1:\n  dir: ""\n  intents:\n    - initial\n'
             'posthog-unreal@0.0.2:\n  dir: ""\n  intents:\n    - ready\n',
-            encoding="utf-8",
-            newline="\n",
         )
         self.git(
             "add",
@@ -584,11 +569,10 @@ class ReleaseCandidateTests(unittest.TestCase):
     def test_commit_preserves_deleted_intent_when_similar_to_new_ledger(self):
         self.restore_source()
         (self.root / ".changeset/ready.md").unlink()
-        (self.root / ".changeset/ledger-init.md").write_text(
+        self.write_utf8(
+            ".changeset/ledger-init.md",
             "---\n'posthog-unreal': patch\n---\n\n"
             'posthog-unreal@0.0.2:\n  dir: ""\n  intents:\n    - ledger-init\n',
-            encoding="utf-8",
-            newline="\n",
         )
         self.git("add", ".changeset")
         self.git("-c", "commit.gpgsign=false", "commit", "-qm", "intent matching ledger")
@@ -596,10 +580,9 @@ class ReleaseCandidateTests(unittest.TestCase):
         self.remote["sha"] = self.source
 
         (self.root / ".changeset/ledger-init.md").unlink()
-        (self.root / ".changeset/ledger.yaml").write_text(
+        self.write_utf8(
+            ".changeset/ledger.yaml",
             'posthog-unreal@0.0.2:\n  dir: ""\n  intents:\n    - ledger-init\n',
-            encoding="utf-8",
-            newline="\n",
         )
         self.git("add", ".changeset")
         tree = self.git("write-tree")
@@ -622,10 +605,9 @@ class ReleaseCandidateTests(unittest.TestCase):
         self.assertFalse(self.output.exists())
 
         self.restore_source()
-        (self.root / ".changeset/ledger.yaml").write_text(
+        self.write_utf8(
+            ".changeset/ledger.yaml",
             'posthog-unreal@0.0.1:\n  dir: ""\n  intents:\n    - initial\n',
-            encoding="utf-8",
-            newline="\n",
         )
         self.git("add", ".changeset/ledger.yaml")
         self.git("-c", "commit.gpgsign=false", "commit", "-qm", "commit ledger")

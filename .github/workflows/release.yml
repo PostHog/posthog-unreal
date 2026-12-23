@@ -106,7 +106,7 @@ jobs:
             echo "Candidate tree: $tree_sha"
             echo "Patch SHA-256: $patch_sha256"
             echo "Manifest SHA-256: $manifest_sha256"
-            echo "Review the release-candidate and posthog-unreal-plugin artifacts before approving publication. No commit has been made."
+            echo "Review the release-candidate patch, then build the posthog-unreal-plugin ZIP in an Unreal Engine 5.8 C++ project before approving publication (CI does not compile the plugin in Unreal). No commit has been made."
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Check planned release refs are unused
         if: steps.plan.outputs.version != ''
@@ -338,6 +338,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: Release
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - name: Notify Slack - Approved
         if: needs.notify-approval-needed.outputs.slack_ts != ''
@@ -382,10 +385,9 @@ jobs:
             --source "$SOURCE_SHA" --sha256 "$PATCH_SHA256" --tree "$TREE_SHA" --version "$VERSION"
       - name: Get GitHub App token for version commit
         id: releaser
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
-          client-id: ${{ secrets.GH_APP_POSTHOG_UNREAL_RELEASER_APP_ID }}
-          private-key: ${{ secrets.GH_APP_POSTHOG_UNREAL_RELEASER_PRIVATE_KEY }}
+          client-id: ${{ vars.GH_APP_POSTHOG_UNREAL_RELEASER_CLIENT_ID }}
           owner: ${{ github.repository_owner }}
           repositories: ${{ github.event.repository.name }}
           permission-contents: write
@@ -441,10 +443,9 @@ jobs:
           overwrite: true
       - name: Get GitHub App token for GitHub Release
         id: release-publisher
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
-          client-id: ${{ secrets.GH_APP_POSTHOG_UNREAL_RELEASER_APP_ID }}
-          private-key: ${{ secrets.GH_APP_POSTHOG_UNREAL_RELEASER_PRIVATE_KEY }}
+          client-id: ${{ vars.GH_APP_POSTHOG_UNREAL_RELEASER_CLIENT_ID }}
           owner: ${{ github.repository_owner }}
           repositories: ${{ github.event.repository.name }}
           permission-contents: write
@@ -486,6 +487,7 @@ jobs:
     permissions:
       actions: read
       contents: read
+      id-token: write
     env:
       SLACK_TS: ${{ needs.resume-check.outputs.slack-ts || needs.notify-approval-needed.outputs.slack_ts }}
     steps:
@@ -547,13 +549,12 @@ jobs:
             --resume-commit "$VERSION_COMMIT"
       - name: Get GitHub App token to resolve releaser identity
         id: releaser
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
-          client-id: ${{ secrets.GH_APP_POSTHOG_UNREAL_RELEASER_APP_ID }}
-          private-key: ${{ secrets.GH_APP_POSTHOG_UNREAL_RELEASER_PRIVATE_KEY }}
+          client-id: ${{ vars.GH_APP_POSTHOG_UNREAL_RELEASER_CLIENT_ID }}
           owner: ${{ github.repository_owner }}
           repositories: ${{ github.event.repository.name }}
-          permission-contents: write
+          permission-contents: read
           skip-token-revoke: true # Revoked explicitly below.
       - name: Require the releaser App authored the version commit
         env:
@@ -595,10 +596,9 @@ jobs:
           overwrite: true
       - name: Get GitHub App token for GitHub Release
         id: release-publisher
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
-          client-id: ${{ secrets.GH_APP_POSTHOG_UNREAL_RELEASER_APP_ID }}
-          private-key: ${{ secrets.GH_APP_POSTHOG_UNREAL_RELEASER_PRIVATE_KEY }}
+          client-id: ${{ vars.GH_APP_POSTHOG_UNREAL_RELEASER_CLIENT_ID }}
           owner: ${{ github.repository_owner }}
           repositories: ${{ github.event.repository.name }}
           permission-contents: write
@@ -690,7 +690,7 @@ jobs:
           UNSTARTED_FAILED_PUBLISH=$(printf '%s\n' "$ATTEMPT_JOBS" | jq -s '[.[] | select((.name == "Commit and publish approved release" or .name == "Resume publication") and .conclusion == "failure" and ((.steps // []) | length) == 0)] | length')
           if [ "$REJECTED" -gt 0 ] && [ "$UNSTARTED_FAILED_PUBLISH" -gt 0 ]; then
             echo "was_rejected=true" >> "$GITHUB_OUTPUT"
-            COMMENT=$(echo "$RESPONSE" | jq -r '[.[] | select(.state == "rejected") | .comment // empty] | .[0] // empty | gsub("[\\r\\n]+"; " ") | gsub("\\\\"; "/") | gsub("\""; "'\''")')
+            COMMENT=$(echo "$RESPONSE" | jq -r '[.[] | select(.state == "rejected") | .comment // empty] | .[-1] // empty | gsub("[[:cntrl:]]+"; " ") | gsub("\\\\"; "/") | gsub("\""; "'\''")')
             if [ -n "$COMMENT" ]; then
               {
                 echo 'message<<EOF'
