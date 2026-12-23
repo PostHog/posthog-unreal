@@ -27,6 +27,8 @@ def load_script(name: str):
 BUMP = load_script("bump-version")
 CANDIDATE = load_script("release-candidate")
 COMMIT = load_script("commit-release")
+FIND_COMMIT = load_script("find-version-commit")
+CHECK_REFS = load_script("check-release-refs")
 PKG = load_script("package-plugin")
 
 
@@ -129,6 +131,8 @@ class ReleaseCandidateTests(unittest.TestCase):
             "parents": [],
             "commit": {"tree": {"sha": "0" * 40}, "message": "source"},
         }
+        self.graphql_error = None
+        self.remote_after_graphql = None
         self.requests = []
         self.real_run = subprocess.run
 
@@ -144,6 +148,10 @@ class ReleaseCandidateTests(unittest.TestCase):
         elif command == ["gh", "api", "graphql", "--input", "-"]:
             if self.remote["sha"] != self.source:
                 raise subprocess.CalledProcessError(1, command, stderr="main moved")
+            if self.remote_after_graphql is not None:
+                self.remote = self.remote_after_graphql
+            if self.graphql_error is not None:
+                raise self.graphql_error
             response = {"data": {"createCommitOnBranch": {"commit": {"oid": "a" * 40}}}}
         else:
             self.fail(f"Unexpected GitHub command: {command}")
@@ -159,7 +167,7 @@ class ReleaseCandidateTests(unittest.TestCase):
             "parents": [{"sha": self.source}],
             "commit": {
                 "tree": {"sha": self.tree},
-                "message": "chore: release 0.0.2 [version bump]",
+                "message": "chore: release 0.0.2 [version bump] [skip ci]",
                 "verification": {"verified": True},
             },
         }
@@ -191,7 +199,7 @@ class ReleaseCandidateTests(unittest.TestCase):
 
     def test_checkout_detached_approved_commit_over_applied_candidate_succeeds(self):
         # Simulate publish: approved commit has identical tree to staged candidate, then checkout --detach.
-        release_sha = self.git("commit-tree", self.tree, "-p", self.source, "-m", "chore: release 0.0.2 [version bump]")
+        release_sha = self.git("commit-tree", self.tree, "-p", self.source, "-m", "chore: release 0.0.2 [version bump] [skip ci]")
         self.git("checkout", "--detach", release_sha)
         self.assertEqual(self.git("rev-parse", "HEAD^{tree}"), self.tree)
         self.assertEqual(self.git("status", "--porcelain"), "")
@@ -220,6 +228,7 @@ class ReleaseCandidateTests(unittest.TestCase):
         self.assertEqual(len(mutations), 1)
         request = json.loads(mutations[0]["input"])["variables"]["input"]
         self.assertEqual(request["expectedHeadOid"], self.source)
+        self.assertEqual(request["message"], {"headline": "chore: release 0.0.2 [version bump] [skip ci]"})
         self.assertEqual(
             request["branch"],
             {"repositoryNameWithOwner": "PostHog/posthog-unreal", "branchName": "main"},
@@ -276,27 +285,243 @@ class ReleaseCandidateTests(unittest.TestCase):
         self.assertFalse(any(command[2] == "graphql" for command, _ in self.requests))
         self.assertFalse(self.output.exists())
 
-    def test_retry_reuses_the_signed_release_commit(self):
-        self.remote = self.existing_release()
-        self.commit()
-        self.assertFalse(any(command[2] == "graphql" for command, _ in self.requests))
+    def test_ambiguous_graphql_error_reconciles_landed_signed_commit(self):
+        self.graphql_error = subprocess.CalledProcessError(1, ["gh", "api", "graphql"], stderr="HTTP 502")
+        self.remote_after_graphql = self.existing_release()
+        sha = self.commit()
+        self.assertEqual(sha, "b" * 40)
+        mutations = [command for command, _ in self.requests if command[2] == "graphql"]
+        self.assertEqual(len(mutations), 1)
         self.assertEqual(self.output.read_text(encoding="utf-8"), "sha=" + "b" * 40 + "\n")
 
-    def test_retry_rejects_a_different_or_unsigned_commit(self):
-        for field in ("parent", "tree", "message", "signature"):
+    def test_ambiguous_graphql_error_rejects_unverified_or_mismatched_reconciliation(self):
+        for field in ("unchanged", "parent", "tree", "message", "signature"):
             with self.subTest(field=field):
-                self.remote = copy.deepcopy(self.existing_release())
-                if field == "parent":
-                    self.remote["parents"][0]["sha"] = "c" * 40
-                elif field == "tree":
-                    self.remote["commit"]["tree"]["sha"] = "c" * 40
-                elif field == "message":
-                    self.remote["commit"]["message"] = "other release"
+                self.remote = {
+                    "sha": self.source,
+                    "parents": [],
+                    "commit": {"tree": {"sha": "0" * 40}, "message": "source"},
+                }
+                self.graphql_error = subprocess.CalledProcessError(1, ["gh", "api", "graphql"], stderr="HTTP 502")
+                if field == "unchanged":
+                    self.remote_after_graphql = copy.deepcopy(self.remote)
                 else:
-                    self.remote["commit"]["verification"]["verified"] = False
-                with self.assertRaisesRegex(ValueError, "main moved"):
+                    landed = copy.deepcopy(self.existing_release())
+                    if field == "parent":
+                        landed["parents"][0]["sha"] = "c" * 40
+                    elif field == "tree":
+                        landed["commit"]["tree"]["sha"] = "c" * 40
+                    elif field == "message":
+                        landed["commit"]["message"] = "other release"
+                    else:
+                        landed["commit"]["verification"]["verified"] = False
+                    self.remote_after_graphql = landed
+                with self.assertRaisesRegex(RuntimeError, "reconciliation"):
                     self.commit()
                 self.assertFalse(self.output.exists())
+
+    def test_find_version_commit_recovers_after_main_advances(self):
+        release_sha = self.git("commit-tree", self.tree, "-p", self.source, "-m", "chore: release 0.0.2 [version bump] [skip ci]")
+        self.git("checkout", "--detach", release_sha)
+        (self.root / "README.md").write_text("subsequent merge after version commit\n", encoding="utf-8", newline="\n")
+        self.git("add", "README.md")
+        self.git("-c", "commit.gpgsign=false", "commit", "-qm", "feat: subsequent PR merged on main")
+
+        remote_commit = {
+            "sha": release_sha,
+            "parents": [{"sha": self.source}],
+            "author": {"type": "Bot", "login": "posthog-unreal-releaser[bot]"},
+            "commit": {
+                "tree": {"sha": self.tree},
+                "message": "chore: release 0.0.2 [version bump] [skip ci]",
+                "verification": {"verified": True},
+            },
+        }
+
+        def fake_run(command, **kwargs):
+            if command[0] != "gh":
+                return self.real_run(command, **kwargs)
+            self.assertEqual(command, ["gh", "api", f"repos/PostHog/posthog-unreal/commits/{release_sha}"])
+            return subprocess.CompletedProcess(command, 0, stdout=json.dumps(remote_commit))
+
+        with patch.object(FIND_COMMIT.subprocess, "run", side_effect=fake_run):
+            found = FIND_COMMIT.find_version_commit(
+                repository="PostHog/posthog-unreal",
+                source=self.source,
+                patch=self.patch,
+                expected_tree=self.tree,
+                version="0.0.2",
+                root=self.root,
+            )
+        self.assertEqual(found, release_sha)
+
+    def test_find_version_commit_rejects_unverified_non_bot_or_wrong_tree(self):
+        release_sha = self.git("commit-tree", self.tree, "-p", self.source, "-m", "chore: release 0.0.2 [version bump] [skip ci]")
+        self.git("checkout", "--detach", release_sha)
+        base_remote = {
+            "sha": release_sha,
+            "parents": [{"sha": self.source}],
+            "author": {"type": "Bot", "login": "posthog-unreal-releaser[bot]"},
+            "commit": {
+                "tree": {"sha": self.tree},
+                "message": "chore: release 0.0.2 [version bump] [skip ci]",
+                "verification": {"verified": True},
+            },
+        }
+
+        for case in ("unverified", "human_author", "non_bot_login", "wrong_message", "wrong_tree"):
+            with self.subTest(case=case):
+                remote = copy.deepcopy(base_remote)
+                expected_tree = self.tree
+                if case == "unverified":
+                    remote["commit"]["verification"]["verified"] = False
+                elif case == "human_author":
+                    remote["author"]["type"] = "User"
+                elif case == "non_bot_login":
+                    remote["author"]["login"] = "releaser-app"
+                elif case == "wrong_message":
+                    remote["commit"]["message"] = "chore: manual commit"
+                else:
+                    expected_tree = "c" * 40
+
+                def fake_run(command, **kwargs):
+                    if command[0] != "gh":
+                        return self.real_run(command, **kwargs)
+                    return subprocess.CompletedProcess(command, 0, stdout=json.dumps(remote))
+
+                with patch.object(FIND_COMMIT.subprocess, "run", side_effect=fake_run):
+                    with self.assertRaises(ValueError):
+                        FIND_COMMIT.find_version_commit(
+                            repository="PostHog/posthog-unreal",
+                            source=self.source,
+                            patch=self.patch,
+                            expected_tree=expected_tree,
+                            version="0.0.2",
+                            root=self.root,
+                        )
+
+    def test_check_release_refs_handles_normal_resume_and_errors(self):
+        def run_refs(responses, resume_commit=None):
+            def fake_run(command, **kwargs):
+                endpoint = command[2]
+                code, stdout, stderr = responses[endpoint]
+                return subprocess.CompletedProcess(command, code, stdout=stdout, stderr=stderr)
+
+            with patch.object(CHECK_REFS.subprocess, "run", side_effect=fake_run):
+                return CHECK_REFS.check_release_refs(
+                    "PostHog/posthog-unreal",
+                    "0.0.2",
+                    resume_commit=resume_commit,
+                    root=self.root,
+                )
+
+        tag_ep = "repos/PostHog/posthog-unreal/git/ref/tags/0.0.2"
+        rel_ep = "repos/PostHog/posthog-unreal/releases/tags/0.0.2"
+        not_found = (1, "", "gh: Not Found (HTTP 404)")
+        commit_sha = "b" * 40
+
+        self.assertEqual(run_refs({tag_ep: not_found, rel_ep: not_found}), {"tag": "missing", "release": "missing"})
+        self.assertEqual(
+            run_refs({tag_ep: not_found, rel_ep: not_found}, resume_commit=commit_sha),
+            {"tag": "missing", "release": "missing"},
+        )
+        self.assertEqual(
+            run_refs(
+                {
+                    tag_ep: (0, json.dumps({"object": {"type": "commit", "sha": commit_sha}}), ""),
+                    rel_ep: not_found,
+                },
+                resume_commit=commit_sha,
+            ),
+            {"tag": "present", "release": "missing"},
+        )
+
+        with self.assertRaisesRegex(ValueError, "tag already exists"):
+            run_refs({tag_ep: (0, json.dumps({"object": {"type": "commit", "sha": commit_sha}}), ""), rel_ep: not_found})
+
+        with self.assertRaisesRegex(ValueError, "expected commit"):
+            run_refs(
+                {tag_ep: (0, json.dumps({"object": {"type": "commit", "sha": "c" * 40}}), ""), rel_ep: not_found},
+                resume_commit=commit_sha,
+            )
+
+        with self.assertRaisesRegex(ValueError, "already published"):
+            run_refs(
+                {
+                    tag_ep: (0, json.dumps({"object": {"type": "commit", "sha": commit_sha}}), ""),
+                    rel_ep: (0, json.dumps({"draft": False}), ""),
+                },
+                resume_commit=commit_sha,
+            )
+
+        with self.assertRaisesRegex(RuntimeError, "HTTP 500"):
+            run_refs({tag_ep: (1, "", "gh: Internal Server Error (HTTP 500)"), rel_ep: not_found})
+
+        with self.assertRaisesRegex(ValueError, "expected commit"):
+            run_refs(
+                {tag_ep: (0, json.dumps({"object": {"type": "tag", "sha": commit_sha}}), ""), rel_ep: not_found},
+                resume_commit=commit_sha,
+            )
+
+        with self.assertRaisesRegex(ValueError, "unexpected state"):
+            run_refs(
+                {tag_ep: not_found, rel_ep: (0, json.dumps({"draft": False}), "")},
+                resume_commit=commit_sha,
+            )
+
+        with patch.object(
+            CHECK_REFS.subprocess,
+            "run",
+            side_effect=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, stdout="", stderr="HTTP 404"),
+        ):
+            self.assertEqual(
+                CHECK_REFS.check_release_refs("PostHog/posthog-unreal", "0.1.0-rc-1", root=self.root),
+                {"tag": "missing", "release": "missing"},
+            )
+        with self.assertRaisesRegex(ValueError, "Invalid release version"):
+            CHECK_REFS.check_release_refs("PostHog/posthog-unreal", "0.1.0.1", root=self.root)
+
+    def test_find_version_commit_supports_hyphenated_prerelease_and_rejects_missing_child(self):
+        with self.assertRaisesRegex(ValueError, "No single version commit"):
+            FIND_COMMIT.find_version_commit(
+                repository="PostHog/posthog-unreal",
+                source=self.source,
+                patch=self.patch,
+                expected_tree=self.tree,
+                version="0.1.0-rc-1",
+                root=self.root,
+            )
+
+        release_sha = self.git("commit-tree", self.tree, "-p", self.source, "-m", "chore: release 0.1.0-rc-1 [version bump] [skip ci]")
+        self.git("checkout", "--detach", release_sha)
+        remote_commit = {
+            "sha": release_sha,
+            "parents": [{"sha": self.source}],
+            "author": {"type": "Bot", "login": "posthog-unreal-releaser[bot]"},
+            "commit": {
+                "tree": {"sha": self.tree},
+                "message": "chore: release 0.1.0-rc-1 [version bump] [skip ci]",
+                "verification": {"verified": True},
+            },
+        }
+
+        def fake_run(command, **kwargs):
+            if command[0] != "gh":
+                return self.real_run(command, **kwargs)
+            return subprocess.CompletedProcess(command, 0, stdout=json.dumps(remote_commit))
+
+        with patch.object(FIND_COMMIT.subprocess, "run", side_effect=fake_run):
+            self.assertEqual(
+                FIND_COMMIT.find_version_commit(
+                    repository="PostHog/posthog-unreal",
+                    source=self.source,
+                    patch=self.patch,
+                    expected_tree=self.tree,
+                    version="0.1.0-rc-1",
+                    root=self.root,
+                ),
+                release_sha,
+            )
 
     def test_subsequent_release_updating_existing_ledger_succeeds(self):
         self.restore_source()

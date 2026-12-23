@@ -6,9 +6,12 @@ import base64
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
+import sys
 
 ROOT = Path(__file__).resolve().parents[1]
+SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 
 ALLOWED_PATHS = {
     "CHANGELOG.md",
@@ -17,6 +20,41 @@ ALLOWED_PATHS = {
     "PostHog.uplugin",
     "Source/PostHog/Private/PostHogClient.cpp",
 }
+
+
+def _fetch_main_commit(repo: str, root: Path) -> dict:
+    return json.loads(
+        subprocess.run(
+            ["gh", "api", f"repos/{repo}/commits/main"],
+            cwd=root,
+            text=True,
+            stdout=subprocess.PIPE,
+            check=True,
+        ).stdout
+    )
+
+
+def _landed_commit(repo: str, source: str, expected_tree: str, message: str, root: Path) -> str:
+    """Return the commit an ambiguously failed mutation landed, or explain why it did not.
+
+    Accepts only a GitHub-verified single-parent child of source whose tree and message
+    match the approved release candidate. Never issues the mutation again.
+    """
+    remote = _fetch_main_commit(repo, root)
+    head = remote.get("sha", "")
+    if head == source:
+        raise ValueError("destination branch did not move")
+    if not SHA_RE.fullmatch(head):
+        raise ValueError("invalid destination head")
+    if [parent["sha"] for parent in remote.get("parents", [])] != [source]:
+        raise ValueError(f"destination head {head} is not a direct child of {source}")
+    if remote.get("commit", {}).get("tree", {}).get("sha") != expected_tree:
+        raise ValueError(f"destination head {head} tree does not match the approved candidate")
+    if remote.get("commit", {}).get("message") != message:
+        raise ValueError(f"destination head {head} message does not match the approved candidate")
+    if (remote.get("commit", {}).get("verification") or {}).get("verified") is not True:
+        raise ValueError(f"destination head {head} has no verified signature")
+    return head
 
 
 def commit_release(root: Path = ROOT) -> str:
@@ -57,23 +95,19 @@ def commit_release(root: Path = ROOT) -> str:
     if not additions and not deletions:
         raise ValueError("No staged release changes to commit")
 
+    repo = os.environ["GH_REPO"]
     source = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
-    message = f"chore: release {os.environ['NEW_VERSION']} [version bump]"
-    remote = json.loads(
-        subprocess.run(
-            ["gh", "api", f"repos/{os.environ['GH_REPO']}/commits/main"],
-            cwd=root,
-            text=True,
-            stdout=subprocess.PIPE,
-            check=True,
-        ).stdout
-    )
+    message = f"chore: release {os.environ['NEW_VERSION']} [version bump] [skip ci]"
+    remote = _fetch_main_commit(repo, root)
+    if remote["sha"] != source:
+        raise ValueError("main moved since candidate preparation; prepare a new candidate")
+
     request = {
         "query": "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }",
         "variables": {
             "input": {
                 "branch": {
-                    "repositoryNameWithOwner": os.environ["GH_REPO"],
+                    "repositoryNameWithOwner": repo,
                     "branchName": "main",
                 },
                 "expectedHeadOid": source,
@@ -82,7 +116,7 @@ def commit_release(root: Path = ROOT) -> str:
             }
         },
     }
-    if remote["sha"] == source:
+    try:
         result = subprocess.run(
             ["gh", "api", "graphql", "--input", "-"],
             cwd=root,
@@ -95,15 +129,16 @@ def commit_release(root: Path = ROOT) -> str:
         if response.get("errors"):
             raise RuntimeError(response["errors"])
         sha = response["data"]["createCommitOnBranch"]["commit"]["oid"]
-    elif (
-        [parent["sha"] for parent in remote.get("parents", [])] == [source]
-        and remote["commit"]["tree"]["sha"] == expected_tree
-        and remote["commit"]["message"] == message
-        and (remote["commit"].get("verification") or {}).get("verified") is True
-    ):
-        sha = remote["sha"]
-    else:
-        raise ValueError("main moved since candidate preparation; prepare a new candidate")
+    except (subprocess.CalledProcessError, RuntimeError, ValueError, KeyError, TypeError) as error:
+        # A gateway error can be returned after GitHub already applied the commit.
+        try:
+            sha = _landed_commit(repo, source, expected_tree, message, root)
+        except Exception as reconciliation:
+            raise RuntimeError(f"{error!r}; reconciliation: {reconciliation}") from error
+        print(f"Commit request failed ({error!r}) but GitHub applied it as {sha}", file=sys.stderr)
+
+    if not SHA_RE.fullmatch(sha):
+        raise ValueError("Invalid commit returned by GitHub")
 
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
         output.write(f"sha={sha}\n")
