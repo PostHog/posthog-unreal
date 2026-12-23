@@ -29,9 +29,10 @@ For substantial changes, open an issue first to discuss the approach.
 
 1. Create a branch from `main` with a descriptive name.
 2. Implement the change and add relevant tests.
-3. Run the checks available for the affected code and explain how you tested it.
-4. Describe the motivation and link any related issues.
-5. Call out breaking changes and their migration path.
+3. For user-visible SDK changes, add a change intent under `.changeset/` (see [RELEASING.md](RELEASING.md)). Do not edit versions or `CHANGELOG.md` manually.
+4. Run the checks available for the affected code and explain how you tested it.
+5. Describe the motivation and link any related issues.
+6. Call out breaking changes and their migration path.
 
 Use a [Conventional Commits](https://www.conventionalcommits.org/) pull request
 title, such as `feat: add event capture` or `fix: preserve queued events`.

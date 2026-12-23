@@ -30,6 +30,11 @@ def make_fake_repo(base: Path, version: str = "0.0.1", int_version: int = 1) -> 
         json.dumps({"FileVersion": 3, "Version": int_version, "VersionName": version}, indent=2) + "\n",
         encoding="utf-8",
     )
+    (base / "package.json").write_text(
+        json.dumps({"name": "posthog-unreal", "version": version, "private": True}, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    (base / "CHANGELOG.md").write_text("# Changelog\n", encoding="utf-8")
     (base / "LICENSE").write_text("MIT License\n", encoding="utf-8")
     (base / "Source/PostHog/Private").mkdir(parents=True)
     (base / "Source/PostHog/Private/PostHogClient.cpp").write_text(
@@ -118,6 +123,17 @@ class PackagePluginTests(unittest.TestCase):
             descriptor = json.loads((repo / "PostHog.uplugin").read_text(encoding="utf-8"))
             self.assertEqual(descriptor["Version"], 2)
 
+            # Calling without an explicit version syncs from package.json (used after pnpm version -r).
+            (repo / "package.json").write_text(
+                json.dumps({"name": "posthog-unreal", "version": "0.1.0", "private": True}, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(BUMP.bump_version(None, repo), "0.1.0")
+            descriptor = json.loads((repo / "PostHog.uplugin").read_text(encoding="utf-8"))
+            self.assertEqual(descriptor["VersionName"], "0.1.0")
+            self.assertEqual(descriptor["Version"], 3)
+            self.assertEqual(PKG.get_version(repo), "0.1.0")
+
     def test_version_mismatch_is_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
@@ -127,6 +143,16 @@ class PackagePluginTests(unittest.TestCase):
                 encoding="utf-8",
             )
             with self.assertRaisesRegex(ValueError, "PostHogClient.cpp"):
+                PKG.get_version(repo)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            make_fake_repo(repo, version="0.0.1")
+            (repo / "package.json").write_text(
+                json.dumps({"name": "posthog-unreal", "version": "9.9.9", "private": True}, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "package.json"):
                 PKG.get_version(repo)
 
     def test_stage_and_package_produces_deterministic_drop_in_zip(self):
@@ -159,6 +185,7 @@ class PackagePluginTests(unittest.TestCase):
             self.assertIn("PostHog/PostHog.uplugin", names)
             self.assertIn("PostHog/LICENSE", names)
             self.assertIn("PostHog/README.md", names)
+            self.assertIn("PostHog/CHANGELOG.md", names)
             self.assertIn("PostHog/THIRD_PARTY_NOTICES.txt", names)
             self.assertIn("PostHog/Source/ThirdParty/PostHogRust/include/posthog.h", names)
             self.assertIn("PostHog/Source/ThirdParty/PostHogRust/PostHogRust.Build.cs", names)

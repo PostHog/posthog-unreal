@@ -75,6 +75,14 @@ def get_version(root: Path = ROOT) -> str:
             f"Source/PostHog/Private/PostHogClient.cpp declares {sdk_version!r}, expected {version!r} "
             "(from PostHog.uplugin); run python3 scripts/bump-version.py"
         )
+
+    package_json = json.loads((root / "package.json").read_text(encoding="utf-8"))
+    package_version = package_json.get("version")
+    if package_version != version:
+        raise ValueError(
+            f"package.json declares {package_version!r}, expected {version!r} "
+            "(from PostHog.uplugin); run python3 scripts/bump-version.py"
+        )
     return version
 
 
@@ -279,6 +287,8 @@ def validate_archive(archive: Path, version: str) -> None:
             raise ValueError(f"Plugin archive PostHog.uplugin does not declare {version}")
         read("LICENSE")
         read("README.md")
+        if not read("CHANGELOG.md").decode("utf-8").strip():
+            raise ValueError("Plugin archive has empty CHANGELOG.md")
         read("THIRD_PARTY_NOTICES.txt")
         read("Source/PostHog/PostHog.Build.cs")
         read("Source/PostHogAnalytics/PostHogAnalytics.Build.cs")
@@ -341,7 +351,12 @@ def package_plugin(root: Path, native_root: Path, output: Path) -> Path:
     third_party = root / "Source/ThirdParty/PostHogRust"
     for path in sorted((third_party / "include").rglob("*.h")):
         files[path.relative_to(root).as_posix()] = path.read_bytes()
-    for path in (third_party / "PostHogRust.Build.cs", root / "PostHog.uplugin", root / "LICENSE"):
+    for path in (
+        third_party / "PostHogRust.Build.cs",
+        root / "PostHog.uplugin",
+        root / "LICENSE",
+        root / "CHANGELOG.md",
+    ):
         files[path.relative_to(root).as_posix()] = path.read_bytes()
 
     files["THIRD_PARTY_NOTICES.txt"] = (
